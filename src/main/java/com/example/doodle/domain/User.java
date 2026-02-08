@@ -22,6 +22,9 @@ public class User {
     @Column(name = "email", nullable = false, unique = true)
     private String email;
 
+    @Column(name = "password", nullable = false)
+    private String password;
+
     @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private Calendar calendar;
 
@@ -35,10 +38,21 @@ public class User {
         // JPA requires no-arg constructor
     }
 
+    /**
+     * Constructor for creating a user without password (backward compat for tests).
+     */
     public User(String name, String email) {
+        this(name, email, "no-password");
+    }
+
+    /**
+     * Constructor for creating a user with password (for registration).
+     */
+    public User(String name, String email, String password) {
         this.id = UUID.randomUUID();
         this.name = name;
         this.email = email;
+        this.password = password;
         this.createdAt = Instant.now();
         this.updatedAt = Instant.now();
         // Automatically create a calendar for the user
@@ -57,6 +71,10 @@ public class User {
 
     public String getEmail() {
         return email;
+    }
+
+    public String getPassword() {
+        return password;
     }
 
     public Calendar getCalendar() {
@@ -100,4 +118,3 @@ public class User {
         return "User{id=" + id + ", name='" + name + "', email='" + email + "'}";
     }
 }
-

@@ -1,7 +1,10 @@
 package com.example.doodle;
 
+import com.example.doodle.config.TestRabbitMQConfig;
+import com.example.doodle.config.TestSecurityConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -10,6 +13,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 @SpringBootTest
 @Testcontainers
+@Import({TestSecurityConfig.class, TestRabbitMQConfig.class})
 class DoodleApplicationTests {
 
     @Container
@@ -30,4 +34,3 @@ class DoodleApplicationTests {
         // Verifies the Spring context loads successfully
     }
 }
-

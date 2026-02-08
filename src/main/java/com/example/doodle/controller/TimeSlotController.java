@@ -8,17 +8,19 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.UUID;
 
 /**
  * REST controller for time slot management within user calendars.
- * Supports CRUD operations and availability querying.
+ * Supports CRUD operations and availability querying with pagination.
  */
 @RestController
 @RequestMapping("/api/v1/users/{userId}/slots")
@@ -59,16 +61,17 @@ public class TimeSlotController {
     }
 
     @GetMapping
-    @Operation(summary = "Query time slots", description = "Lists time slots within a time range, optionally filtered by availability")
-    public ResponseEntity<List<TimeSlotResponse>> getTimeSlots(
+    @Operation(summary = "Query time slots (paginated)",
+               description = "Lists time slots within a time range, optionally filtered by availability")
+    public ResponseEntity<Page<TimeSlotResponse>> getTimeSlots(
             @PathVariable UUID userId,
             @Parameter(description = "Start of time range (ISO 8601)", example = "2026-03-01T09:00:00")
             @RequestParam LocalDateTime from,
             @Parameter(description = "End of time range (ISO 8601)", example = "2026-03-01T18:00:00")
             @RequestParam LocalDateTime to,
             @Parameter(description = "Filter by status: true=busy, false=free, omit=all")
-            @RequestParam(required = false) Boolean busy) {
-        return ResponseEntity.ok(timeSlotService.getTimeSlots(userId, from, to, busy));
+            @RequestParam(required = false) Boolean busy,
+            @PageableDefault(size = 50, sort = "startTime") Pageable pageable) {
+        return ResponseEntity.ok(timeSlotService.getTimeSlots(userId, from, to, busy, pageable));
     }
 }
-

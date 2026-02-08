@@ -8,6 +8,7 @@ import com.example.doodle.dto.AvailabilityResponse;
 import com.example.doodle.dto.CreateMeetingRequest;
 import com.example.doodle.dto.MeetingResponse;
 import com.example.doodle.dto.TimeSlotResponse;
+import com.example.doodle.event.MeetingEventPublisher;
 import com.example.doodle.exception.ResourceNotFoundException;
 import com.example.doodle.exception.SlotNotAvailableException;
 import com.example.doodle.repository.CalendarRepository;
@@ -17,6 +18,10 @@ import com.example.doodle.repository.UserRepository;
 import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,29 +43,29 @@ public class MeetingService {
     private final UserRepository userRepository;
     private final CalendarRepository calendarRepository;
     private final DoodleMetrics metrics;
+    private final MeetingEventPublisher eventPublisher;
 
     public MeetingService(MeetingRepository meetingRepository,
                           TimeSlotRepository timeSlotRepository,
                           UserRepository userRepository,
                           CalendarRepository calendarRepository,
-                          DoodleMetrics metrics) {
+                          DoodleMetrics metrics,
+                          MeetingEventPublisher eventPublisher) {
         this.meetingRepository = meetingRepository;
         this.timeSlotRepository = timeSlotRepository;
         this.userRepository = userRepository;
         this.calendarRepository = calendarRepository;
         this.metrics = metrics;
+        this.eventPublisher = eventPublisher;
     }
 
     /**
      * Creates a meeting from a free time slot.
      * Uses optimistic locking via @Version on TimeSlot to prevent double-booking.
-     *
-     * @param request the meeting creation request
-     * @return the created meeting response
-     * @throws SlotNotAvailableException if the slot is already busy
-     * @throws ResourceNotFoundException if slot, organizer, or participants not found
+     * Publishes event to RabbitMQ for participant notifications.
      */
     @Transactional
+    @CacheEvict(value = "availability", allEntries = true)
     public MeetingResponse createMeeting(CreateMeetingRequest request) {
         // Find and validate the time slot
         TimeSlot slot = timeSlotRepository.findById(request.slotId())
@@ -102,14 +107,15 @@ public class MeetingService {
 
         metrics.meetingBooked();
         log.info("Created meeting {} on slot {} by organizer {}", meeting.getId(), slot.getId(), organizer.getId());
+
+        // Publish event for asynchronous notification
+        eventPublisher.publishMeetingCreated(meeting);
+
         return MeetingResponse.from(meeting);
     }
 
     /**
      * Retrieves a meeting by ID with all details.
-     *
-     * @param meetingId the meeting ID
-     * @return the meeting response
      */
     @Transactional(readOnly = true)
     public MeetingResponse getMeeting(UUID meetingId) {
@@ -119,31 +125,24 @@ public class MeetingService {
     }
 
     /**
-     * Retrieves all meetings for a user (as organizer or participant) in a time range.
-     *
-     * @param userId the user ID
-     * @param from   start of time range
-     * @param to     end of time range
-     * @return list of meetings
+     * Retrieves all meetings for a user (as organizer or participant) in a time range with pagination.
      */
     @Transactional(readOnly = true)
-    public List<MeetingResponse> getUserMeetings(UUID userId, LocalDateTime from, LocalDateTime to) {
-        // Validate user exists
+    public Page<MeetingResponse> getUserMeetings(UUID userId, LocalDateTime from, LocalDateTime to, Pageable pageable) {
         if (!userRepository.existsById(userId)) {
             throw new ResourceNotFoundException("User", userId);
         }
 
-        return meetingRepository.findByUserIdAndTimeRange(userId, from, to).stream()
-                .map(MeetingResponse::from)
-                .toList();
+        return meetingRepository.findByUserIdAndTimeRange(userId, from, to, pageable)
+                .map(MeetingResponse::from);
     }
 
     /**
      * Cancels a meeting and marks the associated time slot as free.
-     *
-     * @param meetingId the meeting to cancel
+     * Publishes event to RabbitMQ for participant notifications.
      */
     @Transactional
+    @CacheEvict(value = "availability", allEntries = true)
     public void cancelMeeting(UUID meetingId) {
         Meeting meeting = meetingRepository.findByIdWithDetails(meetingId)
                 .orElseThrow(() -> new ResourceNotFoundException("Meeting", meetingId));
@@ -153,6 +152,9 @@ public class MeetingService {
         slot.markAsFree();
         timeSlotRepository.save(slot);
 
+        // Publish event before deleting (need meeting data)
+        eventPublisher.publishMeetingCancelled(meeting);
+
         meetingRepository.delete(meeting);
         metrics.meetingCancelled();
         log.info("Cancelled meeting {} and freed slot {}", meetingId, slot.getId());
@@ -160,14 +162,10 @@ public class MeetingService {
 
     /**
      * Provides aggregated availability for multiple users within a time frame.
-     * Groups free and busy slots per user for the requested period.
-     *
-     * @param userIds set of user IDs to query
-     * @param from    start of time range
-     * @param to      end of time range
-     * @return aggregated availability response
+     * Results are cached in Redis for 30 seconds to reduce DB load on high-traffic queries.
      */
     @Transactional(readOnly = true)
+    @Cacheable(value = "availability", key = "#userIds.hashCode() + '-' + #from + '-' + #to")
     public AvailabilityResponse getAggregatedAvailability(Set<UUID> userIds, LocalDateTime from, LocalDateTime to) {
         Timer.Sample timerSample = metrics.startAvailabilityQuery();
         try {
@@ -225,4 +223,3 @@ public class MeetingService {
         }
     }
 }
-

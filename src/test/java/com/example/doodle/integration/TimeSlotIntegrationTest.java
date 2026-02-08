@@ -1,5 +1,7 @@
 package com.example.doodle.integration;
 
+import com.example.doodle.config.TestRabbitMQConfig;
+import com.example.doodle.config.TestSecurityConfig;
 import com.example.doodle.dto.*;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -30,6 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Testcontainers
+@Import({TestSecurityConfig.class, TestRabbitMQConfig.class})
 class TimeSlotIntegrationTest {
 
     @Container
@@ -158,7 +162,7 @@ class TimeSlotIntegrationTest {
     }
 
     @Test
-    @DisplayName("Should query slots by time range")
+    @DisplayName("Should query slots by time range (paginated)")
     void shouldQuerySlotsByTimeRange() throws Exception {
         LocalDateTime baseTime = LocalDateTime.now().plusDays(10).withHour(9).withMinute(0).withSecond(0).withNano(0);
 
@@ -171,12 +175,13 @@ class TimeSlotIntegrationTest {
                     .andExpect(status().isCreated());
         }
 
-        // Query all in range
+        // Query all in range (paginated response)
         mockMvc.perform(get("/api/v1/users/{userId}/slots", userId)
                         .param("from", baseTime.toString())
                         .param("to", baseTime.plusHours(6).toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(3)));
+                .andExpect(jsonPath("$.content", hasSize(3)))
+                .andExpect(jsonPath("$.totalElements").value(3));
 
         // Query only free slots
         mockMvc.perform(get("/api/v1/users/{userId}/slots", userId)
@@ -184,7 +189,6 @@ class TimeSlotIntegrationTest {
                         .param("to", baseTime.plusHours(6).toString())
                         .param("busy", "false"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(3)));
+                .andExpect(jsonPath("$.content", hasSize(3)));
     }
 }
-

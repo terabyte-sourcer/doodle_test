@@ -13,6 +13,9 @@ import com.example.doodle.repository.MeetingRepository;
 import com.example.doodle.repository.TimeSlotRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,13 +49,10 @@ public class TimeSlotService {
 
     /**
      * Creates a new time slot in the user's calendar.
-     * Checks for overlaps at the database level for concurrency safety.
-     *
-     * @param userId  the user who owns the calendar
-     * @param request the slot creation request
-     * @return the created slot response
+     * Evicts availability cache since slot availability has changed.
      */
     @Transactional
+    @CacheEvict(value = "availability", allEntries = true)
     public TimeSlotResponse createTimeSlot(UUID userId, CreateTimeSlotRequest request) {
         Calendar calendar = findCalendarByUserIdOrThrow(userId);
 
@@ -78,14 +78,10 @@ public class TimeSlotService {
 
     /**
      * Updates an existing time slot.
-     * Validates that updates don't cause overlaps and that busy slots with meetings can't be modified.
-     *
-     * @param userId  the user who owns the slot
-     * @param slotId  the slot to update
-     * @param request the update request
-     * @return the updated slot response
+     * Evicts availability cache since slot state may have changed.
      */
     @Transactional
+    @CacheEvict(value = "availability", allEntries = true)
     public TimeSlotResponse updateTimeSlot(UUID userId, UUID slotId, UpdateTimeSlotRequest request) {
         Calendar calendar = findCalendarByUserIdOrThrow(userId);
         TimeSlot slot = findSlotInCalendarOrThrow(slotId, calendar.getId());
@@ -135,12 +131,10 @@ public class TimeSlotService {
 
     /**
      * Deletes a time slot from the user's calendar.
-     * If the slot has a meeting, the meeting is also cascaded-deleted.
-     *
-     * @param userId the user who owns the slot
-     * @param slotId the slot to delete
+     * Evicts availability cache since slot has been removed.
      */
     @Transactional
+    @CacheEvict(value = "availability", allEntries = true)
     public void deleteTimeSlot(UUID userId, UUID slotId) {
         Calendar calendar = findCalendarByUserIdOrThrow(userId);
         TimeSlot slot = findSlotInCalendarOrThrow(slotId, calendar.getId());
@@ -150,31 +144,23 @@ public class TimeSlotService {
     }
 
     /**
-     * Queries time slots for a user within a given time range.
-     * Optionally filters by busy/free status.
-     *
-     * @param userId the user whose slots to query
-     * @param from   start of time range (inclusive)
-     * @param to     end of time range (inclusive)
-     * @param busy   optional filter: true=busy only, false=free only, null=all
-     * @return list of matching time slots
+     * Queries time slots for a user within a given time range with pagination.
      */
     @Transactional(readOnly = true)
-    public List<TimeSlotResponse> getTimeSlots(UUID userId, LocalDateTime from, LocalDateTime to, Boolean busy) {
+    public Page<TimeSlotResponse> getTimeSlots(UUID userId, LocalDateTime from, LocalDateTime to,
+                                                Boolean busy, Pageable pageable) {
         Calendar calendar = findCalendarByUserIdOrThrow(userId);
 
-        List<TimeSlot> slots;
+        Page<TimeSlot> slots;
         if (busy != null) {
             slots = timeSlotRepository.findByCalendarIdAndTimeRangeAndBusy(
-                    calendar.getId(), from, to, busy);
+                    calendar.getId(), from, to, busy, pageable);
         } else {
             slots = timeSlotRepository.findByCalendarIdAndTimeRange(
-                    calendar.getId(), from, to);
+                    calendar.getId(), from, to, pageable);
         }
 
-        return slots.stream()
-                .map(TimeSlotResponse::from)
-                .toList();
+        return slots.map(TimeSlotResponse::from);
     }
 
     // === Internal helpers ===
@@ -189,4 +175,3 @@ public class TimeSlotService {
                 .orElseThrow(() -> new ResourceNotFoundException("TimeSlot", slotId));
     }
 }
-

@@ -24,6 +24,26 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  # Redis cache
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 2000ms
+
+  cache:
+    type: redis
+    redis:
+      time-to-live: 30s
+      cache-null-values: false
+
+  # RabbitMQ
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: guest
+
 server:
   port: 8080
 
@@ -45,6 +65,17 @@ springdoc:
   swagger-ui:
     path: /swagger-ui.html
     operations-sorter: method
+
+# JWT configuration
+doodle:
+  jwt:
+    secret: Y2hhbmdlLW1lLWluLXByb2R1Y3Rpb24tYXQtbGVhc3QtMjU2LWJpdHMtc2VjcmV0LWtleQ==
+    expiration-ms: 86400000  # 24 hours
+
+  # Rate limiting
+  rate-limit:
+    requests-per-second: 10
+    burst-capacity: 20
 
 logging:
   level:

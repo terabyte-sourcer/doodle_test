@@ -1,5 +1,7 @@
 package com.example.doodle.integration;
 
+import com.example.doodle.config.TestRabbitMQConfig;
+import com.example.doodle.config.TestSecurityConfig;
 import com.example.doodle.dto.*;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -32,6 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Testcontainers
+@Import({TestSecurityConfig.class, TestRabbitMQConfig.class})
 class MeetingIntegrationTest {
 
     @Container
@@ -90,37 +94,37 @@ class MeetingIntegrationTest {
         MeetingResponse meeting = objectMapper.readValue(
                 meetingResult.getResponse().getContentAsString(), MeetingResponse.class);
 
-        // 3. Verify the slot is now busy
+        // 3. Verify the slot is now busy (paginated response)
         mockMvc.perform(get("/api/v1/users/{userId}/slots", organizerId)
                         .param("from", start.minusHours(1).toString())
                         .param("to", end.plusHours(1).toString())
                         .param("busy", "true"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)));
+                .andExpect(jsonPath("$.content", hasSize(1)));
 
         // 4. Get the meeting details
         mockMvc.perform(get("/api/v1/meetings/{meetingId}", meeting.id()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value("Sprint Planning"));
 
-        // 5. Query user meetings
+        // 5. Query user meetings (paginated response)
         mockMvc.perform(get("/api/v1/users/{userId}/meetings", organizerId)
                         .param("from", start.minusHours(1).toString())
                         .param("to", end.plusHours(1).toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)));
+                .andExpect(jsonPath("$.content", hasSize(1)));
 
         // 6. Cancel the meeting
         mockMvc.perform(delete("/api/v1/meetings/{meetingId}", meeting.id()))
                 .andExpect(status().isNoContent());
 
-        // 7. Verify slot is free again
+        // 7. Verify slot is free again (paginated response)
         mockMvc.perform(get("/api/v1/users/{userId}/slots", organizerId)
                         .param("from", start.minusHours(1).toString())
                         .param("to", end.plusHours(1).toString())
                         .param("busy", "false"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)));
+                .andExpect(jsonPath("$.content", hasSize(1)));
     }
 
     @Test
@@ -198,4 +202,3 @@ class MeetingIntegrationTest {
         return response.id();
     }
 }
-

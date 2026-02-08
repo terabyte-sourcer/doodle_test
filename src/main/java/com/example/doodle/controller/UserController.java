@@ -6,11 +6,13 @@ import com.example.doodle.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
 import java.util.UUID;
 
 /**
@@ -42,9 +44,9 @@ public class UserController {
     }
 
     @GetMapping
-    @Operation(summary = "List all users", description = "Retrieves all registered users")
-    public ResponseEntity<List<UserResponse>> listUsers() {
-        return ResponseEntity.ok(userService.listUsers());
+    @Operation(summary = "List all users (paginated)", description = "Retrieves all registered users with pagination")
+    public ResponseEntity<Page<UserResponse>> listUsers(
+            @PageableDefault(size = 20, sort = "createdAt") Pageable pageable) {
+        return ResponseEntity.ok(userService.listUsers(pageable));
     }
 }
-

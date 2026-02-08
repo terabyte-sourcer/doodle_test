@@ -6,6 +6,7 @@ import com.example.doodle.domain.TimeSlot;
 import com.example.doodle.domain.User;
 import com.example.doodle.dto.CreateMeetingRequest;
 import com.example.doodle.dto.MeetingResponse;
+import com.example.doodle.event.MeetingEventPublisher;
 import com.example.doodle.exception.ResourceNotFoundException;
 import com.example.doodle.exception.SlotNotAvailableException;
 import com.example.doodle.repository.CalendarRepository;
@@ -19,7 +20,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -53,7 +53,9 @@ class MeetingServiceTest {
     @Mock
     private DoodleMetrics metrics;
 
-    @InjectMocks
+    @Mock
+    private MeetingEventPublisher eventPublisher;
+
     private MeetingService meetingService;
 
     private User organizer;
@@ -62,6 +64,8 @@ class MeetingServiceTest {
 
     @BeforeEach
     void setUp() {
+        meetingService = new MeetingService(meetingRepository, timeSlotRepository,
+                userRepository, calendarRepository, metrics, eventPublisher);
         organizer = new User("Organizer", "organizer@example.com");
         participant = new User("Participant", "participant@example.com");
         freeSlot = new TimeSlot(
@@ -103,6 +107,7 @@ class MeetingServiceTest {
 
             verify(timeSlotRepository).save(freeSlot);
             verify(meetingRepository).save(any(Meeting.class));
+            verify(eventPublisher).publishMeetingCreated(any(Meeting.class));
         }
 
         @Test
@@ -170,7 +175,7 @@ class MeetingServiceTest {
 
             assertThat(freeSlot.isFree()).isTrue();
             verify(meetingRepository).delete(meeting);
+            verify(eventPublisher).publishMeetingCancelled(meeting);
         }
     }
 }
-

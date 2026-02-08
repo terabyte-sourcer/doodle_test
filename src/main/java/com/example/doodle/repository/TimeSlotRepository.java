@@ -1,6 +1,8 @@
 package com.example.doodle.repository;
 
 import com.example.doodle.domain.TimeSlot;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -16,28 +18,30 @@ import java.util.UUID;
 public interface TimeSlotRepository extends JpaRepository<TimeSlot, UUID> {
 
     /**
-     * Find all time slots for a calendar within a given time range.
+     * Find all time slots for a calendar within a given time range (paginated).
      */
     @Query("SELECT ts FROM TimeSlot ts WHERE ts.calendar.id = :calendarId " +
            "AND ts.startTime >= :from AND ts.endTime <= :to " +
            "ORDER BY ts.startTime ASC")
-    List<TimeSlot> findByCalendarIdAndTimeRange(
+    Page<TimeSlot> findByCalendarIdAndTimeRange(
             @Param("calendarId") UUID calendarId,
             @Param("from") LocalDateTime from,
-            @Param("to") LocalDateTime to);
+            @Param("to") LocalDateTime to,
+            Pageable pageable);
 
     /**
-     * Find all time slots for a calendar within a time range, filtered by busy status.
+     * Find all time slots for a calendar within a time range, filtered by busy status (paginated).
      */
     @Query("SELECT ts FROM TimeSlot ts WHERE ts.calendar.id = :calendarId " +
            "AND ts.startTime >= :from AND ts.endTime <= :to " +
            "AND ts.busy = :busy " +
            "ORDER BY ts.startTime ASC")
-    List<TimeSlot> findByCalendarIdAndTimeRangeAndBusy(
+    Page<TimeSlot> findByCalendarIdAndTimeRangeAndBusy(
             @Param("calendarId") UUID calendarId,
             @Param("from") LocalDateTime from,
             @Param("to") LocalDateTime to,
-            @Param("busy") boolean busy);
+            @Param("busy") boolean busy,
+            Pageable pageable);
 
     /**
      * Find all time slots for multiple calendars within a time range.
@@ -78,4 +82,3 @@ public interface TimeSlotRepository extends JpaRepository<TimeSlot, UUID> {
             @Param("startTime") LocalDateTime startTime,
             @Param("endTime") LocalDateTime endTime);
 }
-

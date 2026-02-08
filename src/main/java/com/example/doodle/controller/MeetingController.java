@@ -8,12 +8,14 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -45,14 +47,16 @@ public class MeetingController {
     }
 
     @GetMapping("/users/{userId}/meetings")
-    @Operation(summary = "Get user meetings", description = "Lists all meetings for a user (as organizer or participant) in a time range")
-    public ResponseEntity<List<MeetingResponse>> getUserMeetings(
+    @Operation(summary = "Get user meetings (paginated)",
+               description = "Lists all meetings for a user (as organizer or participant) in a time range")
+    public ResponseEntity<Page<MeetingResponse>> getUserMeetings(
             @PathVariable UUID userId,
             @Parameter(description = "Start of time range (ISO 8601)", example = "2026-03-01T09:00:00")
             @RequestParam LocalDateTime from,
             @Parameter(description = "End of time range (ISO 8601)", example = "2026-03-01T18:00:00")
-            @RequestParam LocalDateTime to) {
-        return ResponseEntity.ok(meetingService.getUserMeetings(userId, from, to));
+            @RequestParam LocalDateTime to,
+            @PageableDefault(size = 20) Pageable pageable) {
+        return ResponseEntity.ok(meetingService.getUserMeetings(userId, from, to, pageable));
     }
 
     @DeleteMapping("/meetings/{meetingId}")
@@ -63,8 +67,8 @@ public class MeetingController {
     }
 
     @GetMapping("/availability")
-    @Operation(summary = "Get aggregated availability",
-               description = "Shows free and busy slots for multiple users within a time frame")
+    @Operation(summary = "Get aggregated availability (cached)",
+               description = "Shows free and busy slots for multiple users within a time frame. Cached in Redis for 30s.")
     public ResponseEntity<AvailabilityResponse> getAvailability(
             @Parameter(description = "Comma-separated user IDs")
             @RequestParam Set<UUID> userIds,
@@ -75,4 +79,3 @@ public class MeetingController {
         return ResponseEntity.ok(meetingService.getAggregatedAvailability(userIds, from, to));
     }
 }
-

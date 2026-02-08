@@ -20,6 +20,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -172,35 +176,38 @@ class TimeSlotServiceTest {
     class QueryTimeSlotsTests {
 
         @Test
-        @DisplayName("Should return all slots in time range")
+        @DisplayName("Should return all slots in time range (paginated)")
         void shouldReturnAllSlots() {
             LocalDateTime from = LocalDateTime.now().plusDays(1);
             LocalDateTime to = from.plusDays(7);
             TimeSlot slot = new TimeSlot(calendar, from.plusHours(1), from.plusHours(2));
+            Pageable pageable = PageRequest.of(0, 50);
 
             when(calendarRepository.findByUserId(userId)).thenReturn(Optional.of(calendar));
-            when(timeSlotRepository.findByCalendarIdAndTimeRange(calendar.getId(), from, to))
-                    .thenReturn(List.of(slot));
+            when(timeSlotRepository.findByCalendarIdAndTimeRange(calendar.getId(), from, to, pageable))
+                    .thenReturn(new PageImpl<>(List.of(slot)));
 
-            List<TimeSlotResponse> result = timeSlotService.getTimeSlots(userId, from, to, null);
+            Page<TimeSlotResponse> result = timeSlotService.getTimeSlots(userId, from, to, null, pageable);
 
-            assertThat(result).hasSize(1);
+            assertThat(result.getContent()).hasSize(1);
+            assertThat(result.getTotalElements()).isEqualTo(1);
         }
 
         @Test
-        @DisplayName("Should filter by busy status")
+        @DisplayName("Should filter by busy status (paginated)")
         void shouldFilterByBusyStatus() {
             LocalDateTime from = LocalDateTime.now().plusDays(1);
             LocalDateTime to = from.plusDays(7);
+            Pageable pageable = PageRequest.of(0, 50);
 
             when(calendarRepository.findByUserId(userId)).thenReturn(Optional.of(calendar));
-            when(timeSlotRepository.findByCalendarIdAndTimeRangeAndBusy(calendar.getId(), from, to, false))
-                    .thenReturn(List.of());
+            when(timeSlotRepository.findByCalendarIdAndTimeRangeAndBusy(calendar.getId(), from, to, false, pageable))
+                    .thenReturn(new PageImpl<>(List.of()));
 
-            List<TimeSlotResponse> result = timeSlotService.getTimeSlots(userId, from, to, false);
+            Page<TimeSlotResponse> result = timeSlotService.getTimeSlots(userId, from, to, false, pageable);
 
-            assertThat(result).isEmpty();
-            verify(timeSlotRepository).findByCalendarIdAndTimeRangeAndBusy(calendar.getId(), from, to, false);
+            assertThat(result.getContent()).isEmpty();
+            verify(timeSlotRepository).findByCalendarIdAndTimeRangeAndBusy(calendar.getId(), from, to, false, pageable);
         }
     }
 
@@ -223,4 +230,3 @@ class TimeSlotServiceTest {
         }
     }
 }
-
