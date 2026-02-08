@@ -14,7 +14,8 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 
 /**
  * Spring Security configuration for JWT-based stateless authentication.
- * All API endpoints require authentication except auth, Swagger, and Actuator.
+ * All API endpoints require authentication except auth, Swagger, Actuator,
+ * and static frontend resources.
  */
 @Configuration
 @EnableWebSecurity
@@ -34,9 +35,13 @@ public class SecurityConfig {
             .sessionManagement(session ->
                 session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                // Public endpoints
+                // Static frontend resources
+                .requestMatchers("/", "/index.html", "/css/**", "/js/**", "/favicon.ico").permitAll()
+                // Public API endpoints
                 .requestMatchers("/api/v1/auth/**").permitAll()
+                // Swagger / OpenAPI
                 .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/api-docs/**", "/v3/api-docs/**").permitAll()
+                // Actuator
                 .requestMatchers("/actuator/**").permitAll()
                 // All other endpoints require authentication
                 .anyRequest().authenticated()

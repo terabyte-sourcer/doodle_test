@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mini Doodle — Meeting Scheduling</title>
+    <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+
+<!-- ============ AUTH VIEW ============ -->
+<div id="auth-view" class="auth-view">
+    <div class="auth-card">
+        <div class="auth-logo">
+            <span class="logo-icon">📅</span>
+            <h1>Mini Doodle</h1>
+            <p class="auth-subtitle">Meeting Scheduling Platform</p>
+        </div>
+        <div class="auth-tabs">
+            <button class="auth-tab active" data-tab="login">Login</button>
+            <button class="auth-tab" data-tab="register">Register</button>
+        </div>
+
+        <!-- Login Form -->
+        <form id="login-form" class="auth-form" onsubmit="return handleLogin(event)">
+            <div class="form-group">
+                <label for="login-email">Email</label>
+                <input type="email" id="login-email" placeholder="you@example.com" required>
+            </div>
+            <div class="form-group">
+                <label for="login-password">Password</label>
+                <input type="password" id="login-password" placeholder="Your password" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Login</button>
+            <div id="login-error" class="form-error"></div>
+        </form>
+
+        <!-- Register Form -->
+        <form id="register-form" class="auth-form hidden" onsubmit="return handleRegister(event)">
+            <div class="form-group">
+                <label for="reg-name">Full Name</label>
+                <input type="text" id="reg-name" placeholder="Alice Smith" required minlength="1">
+            </div>
+            <div class="form-group">
+                <label for="reg-email">Email</label>
+                <input type="email" id="reg-email" placeholder="alice@example.com" required>
+            </div>
+            <div class="form-group">
+                <label for="reg-password">Password</label>
+                <input type="password" id="reg-password" placeholder="Min 6 characters" required minlength="6">
+            </div>
+            <button type="submit" class="btn btn-primary btn-full">Create Account</button>
+            <div id="register-error" class="form-error"></div>
+        </form>
+    </div>
+</div>
+
+<!-- ============ APP VIEW ============ -->
+<div id="app-view" class="app-view hidden">
+
+    <!-- Sidebar -->
+    <nav class="sidebar">
+        <div class="sidebar-logo">
+            <span class="logo-icon">📅</span>
+            <span>Mini Doodle</span>
+        </div>
+        <ul class="sidebar-nav">
+            <li class="nav-item active" data-view="slots">
+                <span class="nav-icon">🕐</span> My Time Slots
+            </li>
+            <li class="nav-item" data-view="meetings">
+                <span class="nav-icon">🤝</span> Meetings
+            </li>
+            <li class="nav-item" data-view="availability">
+                <span class="nav-icon">📊</span> Availability
+            </li>
+            <li class="nav-item" data-view="notifications">
+                <span class="nav-icon">🔔</span> Notifications
+                <span id="notif-badge" class="badge hidden">0</span>
+            </li>
+        </ul>
+        <div class="sidebar-footer">
+            <a href="/swagger-ui.html" target="_blank" class="sidebar-link">📖 Swagger UI</a>
+            <a href="/actuator/health" target="_blank" class="sidebar-link">❤️ Health Check</a>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <div class="main-content">
+        <!-- Header -->
+        <header class="app-header">
+            <h2 id="page-title">My Time Slots</h2>
+            <div class="header-right">
+                <span id="user-info" class="user-info"></span>
+                <button class="btn btn-outline btn-sm" onclick="handleLogout()">Logout</button>
+            </div>
+        </header>
+
+        <!-- Content Area -->
+        <div class="content-area">
+
+            <!-- ======== SLOTS VIEW ======== -->
+            <div id="view-slots" class="view">
+                <div class="view-header">
+                    <h3>Create Time Slot</h3>
+                </div>
+                <form class="inline-form" onsubmit="return handleCreateSlot(event)">
+                    <div class="form-group">
+                        <label for="slot-start">Start</label>
+                        <input type="datetime-local" id="slot-start" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="slot-end">End</label>
+                        <input type="datetime-local" id="slot-end" required>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Create Slot</button>
+                </form>
+
+                <div class="view-header" style="margin-top: 2rem;">
+                    <h3>My Slots</h3>
+                    <div class="filter-bar">
+                        <input type="date" id="slot-filter-from" title="From date">
+                        <input type="date" id="slot-filter-to" title="To date">
+                        <button class="btn btn-outline btn-sm" onclick="loadSlots()">Filter</button>
+                    </div>
+                </div>
+                <div id="slots-list" class="data-list">
+                    <p class="empty-state">Loading slots...</p>
+                </div>
+                <div id="slots-pagination" class="pagination"></div>
+            </div>
+
+            <!-- ======== MEETINGS VIEW ======== -->
+            <div id="view-meetings" class="view hidden">
+                <div class="view-header">
+                    <h3>Book a Meeting</h3>
+                </div>
+                <form class="card form-card" onsubmit="return handleBookMeeting(event)">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="meeting-slot">Select a Free Slot</label>
+                            <select id="meeting-slot" required>
+                                <option value="">-- Select a free slot --</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="meeting-title">Title</label>
+                            <input type="text" id="meeting-title" placeholder="Sprint Planning" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="meeting-desc">Description</label>
+                            <input type="text" id="meeting-desc" placeholder="Optional description">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>Participants</label>
+                        <div id="participants-list" class="checkbox-list">
+                            <p class="muted">Loading users...</p>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Book Meeting</button>
+                </form>
+
+                <div class="view-header" style="margin-top: 2rem;">
+                    <h3>My Meetings</h3>
+                    <div class="filter-bar">
+                        <input type="date" id="meeting-filter-from" title="From date">
+                        <input type="date" id="meeting-filter-to" title="To date">
+                        <button class="btn btn-outline btn-sm" onclick="loadMeetings()">Filter</button>
+                    </div>
+                </div>
+                <div id="meetings-list" class="data-list">
+                    <p class="empty-state">Loading meetings...</p>
+                </div>
+                <div id="meetings-pagination" class="pagination"></div>
+            </div>
+
+            <!-- ======== AVAILABILITY VIEW ======== -->
+            <div id="view-availability" class="view hidden">
+                <div class="view-header">
+                    <h3>Check Availability</h3>
+                </div>
+                <form class="inline-form" onsubmit="return handleCheckAvailability(event)">
+                    <div class="form-group">
+                        <label>Select Users</label>
+                        <div id="avail-users" class="checkbox-list">
+                            <p class="muted">Loading users...</p>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="avail-from">From</label>
+                        <input type="datetime-local" id="avail-from" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="avail-to">To</label>
+                        <input type="datetime-local" id="avail-to" required>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Check Availability</button>
+                </form>
+                <div id="availability-results" class="data-list" style="margin-top: 1.5rem;"></div>
+            </div>
+
+            <!-- ======== NOTIFICATIONS VIEW ======== -->
+            <div id="view-notifications" class="view hidden">
+                <div class="view-header">
+                    <h3>RabbitMQ Notification Events</h3>
+                    <button class="btn btn-outline btn-sm" onclick="loadNotifications()">Refresh</button>
+                </div>
+                <p class="muted" style="margin-bottom: 1rem;">
+                    These notifications are delivered via <strong>RabbitMQ</strong> messaging.
+                    When meetings are created or cancelled, events are published to a topic exchange,
+                    consumed by a listener, and displayed here in real-time.
+                </p>
+                <div id="notifications-list" class="data-list">
+                    <p class="empty-state">No notifications yet. Book or cancel a meeting to see events.</p>
+                </div>
+            </div>
+
+        </div>
+    </div>
+</div>
+
+<!-- Toast Container -->
+<div id="toast-container" class="toast-container"></div>
+
+<script src="/js/app.js"></script>
+</body>
+</html>
+
