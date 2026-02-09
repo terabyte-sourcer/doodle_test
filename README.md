@@ -78,22 +78,155 @@ Visit **http://localhost:8080/swagger-ui.html** after startup.
                         └── Rate Limit Filter
 ```
 
-### Design Decisions
+### Architecture Decision Records (ADRs)
 
-| Decision | Rationale |
-|----------|-----------|
-| **DDD with Aggregates** | User → Calendar → TimeSlot hierarchy enforces domain invariants |
-| **Optimistic Locking** | `@Version` on TimeSlot prevents double-booking with high read throughput |
-| **Flyway Migrations** | Version-controlled schema changes, reproducible across environments |
-| **DTOs (Records)** | Java records decouple API from domain; immutable, concise |
-| **DB-level overlap checks** | Concurrent-safe slot overlap detection via PostgreSQL exclusion constraints |
-| **Testcontainers** | Integration tests run against real PostgreSQL, not H2 |
-| **Redis Caching** | Aggregated availability queries cached for 30s to reduce DB load |
-| **JWT Authentication** | Stateless auth with BCrypt password hashing, no server-side sessions |
-| **RabbitMQ Events** | Asynchronous meeting notifications decoupled from booking flow |
-| **Token Bucket Rate Limiting** | Per-IP rate limiter protects API from abuse |
-| **Pagination** | All list endpoints support Spring Data `Pageable` for large datasets |
-| **Frontend SPA** | Vanilla JS (no build tools) — demonstrates all features in-browser |
+Below are the key design and technology decisions made during this project, including the reasoning, alternatives I considered, and trade-offs accepted.
+
+---
+
+#### ADR-1: Domain-Driven Design with Aggregate Boundaries
+
+**Decision:** Model the domain as `User → Calendar → TimeSlot` aggregates, with `Meeting` as a separate entity referencing both.
+
+**Why:** Scheduling has inherent invariants (no overlapping slots, no double-booking) that belong in the domain layer, not scattered across controllers or services. The `Calendar` entity owns `TimeSlot` lifecycle and enforces overlap detection via `validateNoOverlap()` — keeping invariants close to the data they protect.
+
+**Alternatives considered:**
+- *Anemic domain model* (entities as plain data holders, all logic in services) — rejected because it leads to duplicated validation and harder-to-test business rules.
+- *Single User aggregate containing everything* — rejected because `Meeting` spans multiple users, so it can't belong to a single User aggregate.
+
+**Trade-off:** The `Calendar` entity adds a layer of indirection. In a CRUD-only app this would be over-engineering, but for a scheduling domain with real invariants, it pays for itself in correctness.
+
+---
+
+#### ADR-2: Optimistic Locking for Double-Booking Prevention
+
+**Decision:** Use JPA `@Version` on `TimeSlot` to prevent two concurrent requests from booking the same slot.
+
+**Why:** Meeting scheduling is a high-read, low-write workload. Pessimistic locking (`SELECT ... FOR UPDATE`) would serialize all reads, destroying throughput. Optimistic locking allows concurrent reads and detects conflicts only at write time — the right fit for this access pattern.
+
+**How it works:** When two threads try to book the same slot, the first one bumps the `version` column on save. The second one gets an `ObjectOptimisticLockingFailureException` because its version is stale. The `GlobalExceptionHandler` maps this to HTTP 409 Conflict.
+
+**Alternatives considered:**
+- *Pessimistic locking* (`@Lock(PESSIMISTIC_WRITE)`) — rejected; too heavy for a read-dominated workload.
+- *Application-level `synchronized` block* — rejected; doesn't work in multi-instance deployments.
+- *Database advisory locks* — considered; more complex to implement, overkill for this case.
+
+**Verified via:** `ConcurrentBookingTest` — 10 threads compete to book the same slot; exactly 1 succeeds, rest get 409.
+
+---
+
+#### ADR-3: PostgreSQL (Real DB) over H2 for Testing
+
+**Decision:** Use Testcontainers to run integration tests against real PostgreSQL, not H2.
+
+**Why:** H2 doesn't support PostgreSQL-specific features I rely on (exclusion constraints, JPQL nuances, `pg_isready` health checks). Tests passing on H2 but failing on PostgreSQL is a false sense of confidence. Testcontainers spins up a throwaway PostgreSQL container per test suite — same behavior as production.
+
+**Trade-off:** Tests are ~5-10 seconds slower to start (Docker container spin-up). Acceptable for correctness guarantees.
+
+---
+
+#### ADR-4: Redis Caching for Availability Queries
+
+**Decision:** Cache aggregated availability responses in Redis with 30-second TTL, evicted on any slot/meeting mutation.
+
+**Why:** Availability queries are the most expensive operation — they join multiple users' calendars, group slots by user, and compute free/busy sets. In a real-world scenario with many participants, this would be called frequently (e.g., when multiple people are looking at the same scheduling page). Caching eliminates redundant DB queries for the same user set + time range.
+
+**Why 30s TTL?** Short enough that stale data is tolerable (scheduling isn't real-time), long enough to absorb bursts of identical queries.
+
+**Eviction strategy:** `@CacheEvict(allEntries = true)` on slot creation, slot update, meeting creation, and meeting cancellation. I chose "evict all" over "evict by key" because the cache key depends on the set of user IDs, and any user's slot change could affect any combination query.
+
+**Alternatives considered:**
+- *No caching* — works for low traffic, but availability is an O(users × slots) query.
+- *Caffeine (in-process cache)* — rejected because it doesn't survive restarts and doesn't share across instances.
+- *Longer TTL with event-driven invalidation* — considered; adds complexity for marginal benefit at this scale.
+
+---
+
+#### ADR-5: RabbitMQ for Event-Driven Notifications
+
+**Decision:** Publish meeting lifecycle events (CREATED, CANCELLED) to RabbitMQ asynchronously after the booking transaction commits.
+
+**Why:** Notifications are a secondary concern — they must not slow down or break the booking flow. If RabbitMQ is temporarily down, the meeting still gets booked (publisher catches exceptions and logs warnings). This is the classic "at-most-once" pattern, acceptable for notifications.
+
+**Architecture:**
+- **Topic exchange** (`doodle.meeting.exchange`) with routing keys (`meeting.created`, `meeting.cancelled`)
+- **Separate queues** per event type — allows independent scaling and different consumer retry policies
+- **JSON serialization** via `JacksonJsonMessageConverter` — human-readable, debuggable
+
+**Alternatives considered:**
+- *Spring `@Async` + ApplicationEvent* — simpler, but no persistence; events lost on crash.
+- *Kafka* — overkill for this volume; RabbitMQ's queue semantics (ack/nack, TTL) are a better fit for notifications.
+- *Webhooks / HTTP callbacks* — tighter coupling; RabbitMQ provides natural buffering and retry.
+
+**What I'd improve with more time:** Add a dead-letter queue for failed notifications and implement exactly-once delivery via the Outbox pattern (write event to a DB table in the same transaction, then poll-and-publish).
+
+---
+
+#### ADR-6: JWT Stateless Authentication
+
+**Decision:** Use JWT (HS256) for API authentication with BCrypt password hashing.
+
+**Why:** Stateless auth means no server-side session storage — the app can scale horizontally behind a load balancer without sticky sessions. Each request carries its own proof of identity.
+
+**Security measures:**
+- BCrypt (cost factor 10) for password storage — slow hashing by design, resistant to brute force
+- 256-bit HMAC secret (Base64-encoded)
+- 24-hour token expiry (configurable)
+- Token validation in a `OncePerRequestFilter` — checked on every request
+
+**Alternatives considered:**
+- *Session-based auth with Spring Session + Redis* — works, but adds infrastructure dependency for a simple demo.
+- *OAuth2 / OIDC with Keycloak* — production-ready but heavy setup for a case study.
+- *API key auth* — too simple; doesn't demonstrate security thinking.
+
+**What I'd improve with more time:** Add refresh tokens, token revocation (via Redis blacklist), and role-based access control (RBAC).
+
+---
+
+#### ADR-7: Token Bucket Rate Limiting
+
+**Decision:** Custom per-IP token bucket rate limiter as a servlet filter.
+
+**Why:** Protects the API from abuse (accidental or malicious). Token bucket is the industry standard algorithm — it allows short bursts (capacity = 20) while enforcing a sustained rate (10 req/sec).
+
+**Implementation:** `ConcurrentHashMap<String, TokenBucket>` keyed by client IP. Each bucket refills at a fixed rate based on elapsed time.
+
+**Alternatives considered:**
+- *Spring Cloud Gateway rate limiter* — requires a gateway layer; too heavyweight for a monolith.
+- *Resilience4j rate limiter* — good library, but for this case a simple filter demonstrates the algorithm clearly.
+- *Redis-based rate limiter* — needed for multi-instance; the in-memory approach works for single-instance demo.
+
+**Trade-off:** In-memory rate limiting doesn't work across multiple app instances. Documented as a scaling consideration — production would use Redis-backed rate limiting.
+
+---
+
+#### ADR-8: Flyway for Database Migrations
+
+**Decision:** Version-controlled SQL migrations via Flyway, with `ddl-auto: validate` (never auto-generate schema).
+
+**Why:** Schema is a first-class concern. Auto-generated DDL (`ddl-auto: update`) is unpredictable in production — it might drop columns, skip indexes, or create incorrect constraints. Flyway ensures every schema change is explicit, reviewable, repeatable, and rollback-aware.
+
+**Migration strategy:** Three migration files (V1: tables + constraints, V2: indexes for performance, V3: exclusion constraints for overlap prevention at DB level).
+
+---
+
+#### ADR-9: Test Strategy (Pyramid)
+
+**Decision:** Implement tests at three levels — unit, integration, and concurrency — following the test pyramid.
+
+| Level | Tests | What's Verified |
+|-------|-------|----------------|
+| **Unit (Domain)** | `TimeSlotTest`, `MeetingTest` | Entity invariants: time range validation, busy/free state, participant management |
+| **Unit (Service)** | `TimeSlotServiceTest`, `MeetingServiceTest` | Business logic with mocked repos: overlap rejection, event publishing, error paths |
+| **Integration** | `TimeSlotIntegrationTest`, `MeetingIntegrationTest` | Full HTTP → Controller → Service → DB round-trip via `@SpringBootTest` + Testcontainers |
+| **Concurrency** | `ConcurrentBookingTest` | 10 threads racing to book the same slot — proves optimistic locking works |
+
+**Why this mix?** Unit tests are fast and isolate logic. Integration tests catch wiring issues (wrong query, missing annotation, serialization bugs). The concurrency test is specifically designed to validate ADR-2 (optimistic locking) under realistic conditions.
+
+**Test infrastructure decisions:**
+- Mock RabbitMQ in tests (no broker dependency) — tests verify the publisher is *called*, not that RabbitMQ works
+- Permit-all security config for integration tests — isolates API testing from auth concerns
+- Testcontainers for PostgreSQL — same dialect and features as production
 
 ### Domain Model
 
@@ -349,3 +482,20 @@ Dockerfile                             # Multi-stage production build
 - **Async notifications** via RabbitMQ decouple notification from booking
 - **Pagination** prevents large result sets from overwhelming memory
 - **Stateless JWT auth** enables horizontal scaling without session replication
+
+---
+
+## What I'd Improve with More Time
+
+These are concrete next steps I would pursue if this were a real production project:
+
+| Area | Improvement | Why |
+|------|------------|-----|
+| **Messaging** | Transactional Outbox pattern — write events to a `outbox` table in the same DB transaction, then poll-and-publish to RabbitMQ | Guarantees exactly-once delivery; current "publish after commit" can lose events on app crash |
+| **Auth** | Refresh tokens + token revocation (Redis blacklist) + RBAC roles (ADMIN, USER) | Current JWT has no revocation mechanism; refresh tokens reduce re-login friction |
+| **Rate Limiting** | Redis-backed distributed rate limiter (e.g., sliding window in Redis) | Current in-memory limiter doesn't work across multiple app instances |
+| **Caching** | Granular cache keys (per user) instead of `allEntries` eviction | Reduces cache churn — currently any slot change evicts the entire cache |
+| **Observability** | Structured logging (JSON), distributed tracing (OpenTelemetry), Grafana dashboards | Micrometer metrics are in place but not visualized; tracing would help debug cross-service issues |
+| **Testing** | Contract tests (Spring Cloud Contract or Pact), load tests (Gatling/k6) | Integration tests verify correctness, not performance under load |
+| **API** | HATEOAS links, API versioning via headers, WebSocket for real-time notifications | Currently polling for notifications; WebSocket would be more efficient |
+| **Infrastructure** | Kubernetes manifests, health-check based rolling deploys, secrets management (Vault) | Docker Compose is for dev; K8s is the production deployment target |
