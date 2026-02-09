@@ -43,6 +43,8 @@ public class SecurityConfig {
                 .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/api-docs/**", "/v3/api-docs/**").permitAll()
                 // Actuator
                 .requestMatchers("/actuator/**").permitAll()
+                // Notifications endpoint (for demo — shows RabbitMQ events)
+                .requestMatchers("/api/v1/notifications").permitAll()
                 // All other endpoints require authentication
                 .anyRequest().authenticated()
             )
