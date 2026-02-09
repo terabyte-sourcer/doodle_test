@@ -1,105 +1,312 @@
-@startuml "Doodle Scheduling Application - Architecture"
+@startuml "Doodle - 1. System Context"
 
 ' ============================================================
-' TITLE & STYLING
+' 1. SYSTEM CONTEXT (C4 Level 1)
 ' ============================================================
-title **Doodle Scheduling Application**\nArchitecture & Design Overview
-skinparam defaultFontName "Segoe UI"
-skinparam shadowing true
-skinparam packageStyle rectangle
-skinparam linetype ortho
+title **1. System Context** — C4 Level 1
+skinparam defaultFontName  "Segoe UI"
+skinparam shadowing         true
+skinparam linetype          ortho
+skinparam packageStyle      rectangle
+skinparam component { BackgroundColor #E3F2FD\nBorderColor #1565C0 }
 
-skinparam class {
-    BackgroundColor #FEFEFE
-    BorderColor #333333
-    ArrowColor #555555
-    FontSize 12
-}
+actor       "User / Reviewer"        as actor
+rectangle   "Frontend SPA\n(HTML / CSS / JS)"  as frontend  #E8F5E9
+rectangle   "Spring Boot 4\nBackend API"        as backend   #E3F2FD
+database    "PostgreSQL 17"                      as pg        #FFF3E0
+database    "Redis 7"                            as redis     #FFEBEE
+queue       "RabbitMQ 3"                         as rmq       #F3E5F5
 
-skinparam package {
-    BackgroundColor #F8F9FA
-    BorderColor #6C757D
-}
-
-skinparam component {
-    BackgroundColor #E3F2FD
-    BorderColor #1565C0
-}
-
-' ============================================================
-' 1. SYSTEM ARCHITECTURE (C4 - Container Level)
-' ============================================================
-package "<<System Architecture>>" as arch {
-
-    actor "User / Reviewer" as actor
-
-    node "Frontend SPA" as frontend <<HTML/CSS/JS>> #E8F5E9 {
-        component "index.html" as html
-        component "app.js" as appjs
-        component "styles.css" as css
-    }
-
-    node "Spring Boot Application" as springboot <<Docker: doodle-app:8080>> #E3F2FD {
-        component "REST Controllers" as controllers
-        component "Service Layer" as services
-        component "Repository Layer" as repos
-        component "Security (JWT)" as security
-        component "Rate Limiter" as ratelimit
-    }
-
-    database "PostgreSQL 17" as postgres <<Docker: doodle-db:5432>> #FFF3E0
-    database "Redis 7" as redis <<Docker: doodle-redis:6379>> #FFEBEE
-    queue "RabbitMQ 3" as rabbitmq <<Docker: doodle-rabbitmq:5672>> #F3E5F5
-
-    actor --> frontend : HTTP :8080
-    frontend --> springboot : REST API\n/api/v1/**
-    springboot --> postgres : JDBC\nJPA + Flyway
-    springboot --> redis : Cache\navailability
-    springboot --> rabbitmq : Publish/Subscribe\nmeeting events
-}
+actor   -->  frontend  : HTTP :8080
+frontend --> backend   : REST /api/v1/**
+backend  --> pg        : JDBC (HikariCP)\nFlyway migrations
+backend  --> redis     : Availability cache\n(TTL 30 s)
+backend  --> rmq       : Publish / Subscribe\nmeeting events
 
 @enduml
 
 
-@startuml "Doodle - Domain Class Diagram"
+' ================================================================
+@startuml "Doodle - 2. Docker Compose Infrastructure"
 
 ' ============================================================
-' 2. DOMAIN MODEL (Class Diagram)
+' 2. DEPLOYMENT — Docker Compose
 ' ============================================================
-title **Domain Model** - JPA Entities & Relationships
+title **2. Docker Compose Deployment**
 skinparam defaultFontName "Segoe UI"
-skinparam classAttributeIconSize 0
-skinparam class {
-    BackgroundColor #FEFEFE
-    BorderColor #333333
+skinparam node { BackgroundColor #FEFEFE\nBorderColor #333333 }
+
+cloud "Docker Network: doodle-network (bridge)" as net {
+
+    node "doodle-app  :8080" as app <<Spring Boot 4 / Java 21>> #E3F2FD {
+        component "REST Controllers"            as api
+        component "Service Layer"               as svc
+        component "JPA Repositories"            as repos
+        component "Flyway Migrations\n(V1–V3)"  as fly
+        component "JWT Auth Filter"             as jwt
+        component "Rate Limit Filter"           as rl
+        component "RabbitMQ Publisher"           as mqp
+        component "RabbitMQ Listener"           as mql
+        component "Redis Cache Client"          as rcc
+        component "Micrometer Metrics"          as met
+    }
+
+    node "doodle-db  :5432" as dbnode <<PostgreSQL 17-alpine>> #FFF3E0 {
+        database "doodle" as doodledb {
+            collections "users"                  as t_u
+            collections "calendars"              as t_c
+            collections "time_slots"             as t_ts
+            collections "meetings"               as t_m
+            collections "meeting_participants"    as t_mp
+        }
+    }
+
+    node "doodle-redis  :6380→6379" as rnode <<Redis 7-alpine>> #FFEBEE {
+        storage "cache: availability"            as cs
+    }
+
+    node "doodle-rabbitmq  :5672 / :15672" as mnode <<RabbitMQ 3-mgmt-alpine>> #F3E5F5 {
+        component "Topic Exchange\ndoodle.meeting.exchange" as ex
+        queue "doodle.meeting.created"           as q1
+        queue "doodle.meeting.cancelled"         as q2
+    }
 }
 
-package "com.example.doodle.domain" as domain {
+fly  --> doodledb  : migrate schema
+api  --> doodledb  : JPA / Hibernate
+rcc  --> cs        : GET / SET
+mqp  --> ex        : publish
+ex   --> q1        : routing: meeting.created
+ex   --> q2        : routing: meeting.cancelled
+mql  --> q1        : consume
+mql  --> q2        : consume
 
-    class User <<Entity>> {
+note bottom of net
+    **Health Checks (Docker):**
+    • PostgreSQL — pg_isready -U doodle -d doodle
+    • Redis — redis-cli ping
+    • RabbitMQ — rabbitmq-diagnostics ping
+    • App — curl /actuator/health
+end note
+
+@enduml
+
+
+' ================================================================
+@startuml "Doodle - 3. Backend Layered Architecture"
+
+' ============================================================
+' 3. LAYERED ARCHITECTURE — full backend detail
+' ============================================================
+title **3. Backend Layered Architecture** — Spring Boot 4
+skinparam defaultFontName "Segoe UI"
+skinparam packageStyle rectangle
+skinparam class { BackgroundColor #FEFEFE\nBorderColor #333333\nFontSize 11 }
+skinparam classAttributeIconSize 0
+left to right direction
+
+' ---- FILTER CHAIN ----
+package "HTTP Filter Chain (ordered)" as filters #F3E5F5 {
+    class RateLimitFilter <<@Component\nOncePerRequestFilter>> {
+        - requestsPerSecond : int
+        - burstCapacity : int
+        - buckets : ConcurrentHashMap<String,TokenBucket>
+        --
+        # doFilterInternal(req, res, chain)
+        - getClientIp(req) : String
+        __ inner class __
+        TokenBucket
+        + tryConsume() : boolean
+        - refill()
+    }
+
+    class JwtAuthenticationFilter <<@Component\nOncePerRequestFilter>> {
+        - jwtService : JwtService
+        --
+        # doFilterInternal(req, res, chain)
+        .. extracts Authorization header ..
+        .. sets SecurityContext ..
+    }
+
+    RateLimitFilter -[hidden]-> JwtAuthenticationFilter
+}
+
+' ---- SECURITY ----
+package "Security" as secpkg #F3E5F5 {
+    class JwtService <<@Service>> {
+        - secretKey : SecretKey (HS256)
+        - expirationMs : long (24 h)
+        --
+        + generateToken(userId, email) : String
+        + extractUserId(token) : UUID
+        + extractEmail(token) : String
+        + isTokenValid(token) : boolean
+        - parseClaims(token) : Claims
+    }
+
+    class SecurityConfig <<@Configuration\n@Profile("!test")>> {
+        + securityFilterChain(http) : SecurityFilterChain
+        + passwordEncoder() : PasswordEncoder (BCrypt)
+        .. permitAll rules ..
+        /  /api/v1/auth/**
+        /  /swagger-ui/**  /api-docs/**
+        /  /actuator/**
+        /  /api/v1/notifications
+        /  /, /index.html, /css/**, /js/**
+    }
+}
+
+' ---- CONTROLLERS ----
+package "Controllers  /api/v1" as ctrlpkg #E8F5E9 {
+
+    class AuthController <<@RestController\n/api/v1/auth>> {
+        + register(RegisterRequest) : 201 AuthResponse
+        + login(LoginRequest) : 200 AuthResponse
+    }
+
+    class UserController <<@RestController\n/api/v1/users>> {
+        + createUser(CreateUserRequest) : 201 UserResponse
+        + getUser(userId) : 200 UserResponse
+        + listUsers(Pageable) : 200 Page<UserResponse>
+    }
+
+    class TimeSlotController <<@RestController\n/api/v1/users/{userId}/slots>> {
+        + createTimeSlot(userId, CreateTimeSlotRequest) : 201 TimeSlotResponse
+        + updateTimeSlot(userId, slotId, UpdateTimeSlotRequest) : 200 TimeSlotResponse
+        + deleteTimeSlot(userId, slotId) : 204
+        + getTimeSlots(userId, from, to, busy, Pageable) : 200 Page<TimeSlotResponse>
+    }
+
+    class MeetingController <<@RestController\n/api/v1>> {
+        + createMeeting(CreateMeetingRequest) : 201 MeetingResponse
+        + getMeeting(meetingId) : 200 MeetingResponse
+        + getUserMeetings(userId, from, to, Pageable) : 200 Page<MeetingResponse>
+        + cancelMeeting(meetingId) : 204
+        + getAvailability(userIds, from, to) : 200 AvailabilityResponse
+    }
+
+    class NotificationController <<@RestController\n/api/v1/notifications>> {
+        + getRecentNotifications() : 200 List<NotificationEntry>
+    }
+}
+
+' ---- SERVICES ----
+package "Services" as svcpkg #E3F2FD {
+
+    class UserService <<@Service>> {
+        - userRepository
+        - passwordEncoder
+        --
+        + createUser(CreateUserRequest) : UserResponse
+        + getUser(UUID) : UserResponse
+        + listUsers(Pageable) : Page<UserResponse>
+        - findUserOrThrow(UUID) : User
+        __ annotations __
+        @Transactional
+    }
+
+    class TimeSlotService <<@Service>> {
+        - timeSlotRepository
+        - calendarRepository
+        - meetingRepository
+        - metrics : DoodleMetrics
+        --
+        + createTimeSlot(userId, req) : TimeSlotResponse
+        + updateTimeSlot(userId, slotId, req) : TimeSlotResponse
+        + deleteTimeSlot(userId, slotId) : void
+        + getTimeSlots(userId, from, to, busy, pg) : Page<TimeSlotResponse>
+        __ annotations __
+        @Transactional
+        @CacheEvict("availability", allEntries)
+    }
+
+    class MeetingService <<@Service>> {
+        - meetingRepository
+        - timeSlotRepository
+        - userRepository
+        - calendarRepository
+        - metrics : DoodleMetrics
+        - eventPublisher : MeetingEventPublisher
+        --
+        + createMeeting(CreateMeetingRequest) : MeetingResponse
+        + getMeeting(UUID) : MeetingResponse
+        + getUserMeetings(userId, from, to, pg) : Page<MeetingResponse>
+        + cancelMeeting(UUID) : void
+        + getAggregatedAvailability(userIds, from, to) : AvailabilityResponse
+        __ annotations __
+        @Transactional
+        @CacheEvict("availability", allEntries)
+        @Cacheable("availability", key = hash+from+to)
+    }
+}
+
+' ---- REPOSITORIES ----
+package "Repositories (Spring Data JPA)" as repopkg #FFF3E0 {
+
+    interface UserRepository <<@Repository>> {
+        + findByEmail(email) : Optional<User>
+        + existsByEmail(email) : boolean
+        + findAllByIdIn(Set<UUID>) : List<User>
+    }
+
+    interface CalendarRepository <<@Repository>> {
+        + findByUserId(UUID) : Optional<Calendar>
+    }
+
+    interface TimeSlotRepository <<@Repository>> {
+        + findByCalendarIdAndTimeRange(calId, from, to, pg) : Page<TimeSlot>
+        + findByCalendarIdAndTimeRangeAndBusy(calId, from, to, busy, pg) : Page<TimeSlot>
+        + findByCalendarIdsAndTimeRange(calIds, from, to) : List<TimeSlot>
+        + findByIdAndCalendarId(id, calId) : Optional<TimeSlot>
+        + existsOverlappingSlot(calId, excludeId, start, end) : boolean
+        + existsOverlappingSlotInCalendar(calId, start, end) : boolean
+    }
+
+    interface MeetingRepository <<@Repository>> {
+        + findByIdWithDetails(id) : Optional<Meeting>  {JPQL FETCH JOIN}
+        + findByUserIdAndTimeRange(userId, from, to, pg) : Page<Meeting>
+        + findByTimeSlotId(slotId) : Optional<Meeting>
+        + existsByTimeSlotId(slotId) : boolean
+    }
+}
+
+' ---- DOMAIN ----
+package "Domain Entities (DDD Aggregates)" as dompkg #FFEBEE {
+
+    class User <<@Entity  users>> {
         - id : UUID <<PK>>
         - name : String
         - email : String <<unique>>
-        - password : String
+        - password : String (BCrypt)
+        - calendar : Calendar <<@OneToOne>>
         - createdAt : Instant
         - updatedAt : Instant
         --
         + User(name, email, password)
+        .. auto-creates Calendar ..
         + updateName(name)
         + updateEmail(email)
     }
 
-    class Calendar <<Entity>> {
+    class Calendar <<@Entity  calendars>> {
         - id : UUID <<PK>>
+        - user : User <<@OneToOne>>
+        - timeSlots : List<TimeSlot> <<@OneToMany>>
         - createdAt : Instant
         --
         + addTimeSlot(start, end) : TimeSlot
         + removeTimeSlot(slot)
         + validateNoOverlap(start, end, excludeId)
     }
+    note bottom of Calendar
+        **Aggregate boundary:**
+        Encapsulates overlap
+        detection logic
+    end note
 
-    class TimeSlot <<Entity>> {
+    class TimeSlot <<@Entity  time_slots>> {
         - id : UUID <<PK>>
+        - calendar : Calendar <<@ManyToOne>>
         - startTime : LocalDateTime
         - endTime : LocalDateTime
         - busy : boolean
@@ -107,450 +314,964 @@ package "com.example.doodle.domain" as domain {
         - createdAt : Instant
         - updatedAt : Instant
         --
-        + markAsBusy()
+        + markAsBusy()  ← throws if already busy
         + markAsFree()
         + updateTimeRange(start, end)
         + isFree() : boolean
     }
-    note right of TimeSlot
-        Uses **optimistic locking** (@Version)
-        to prevent double-booking
+    note right of TimeSlot::version
+        Optimistic locking
+        prevents double-booking
     end note
 
-    class Meeting <<Entity>> {
+    class Meeting <<@Entity  meetings>> {
         - id : UUID <<PK>>
         - title : String
         - description : String
+        - timeSlot : TimeSlot <<@OneToOne>>
+        - organizer : User <<@ManyToOne>>
+        - participants : Set<User> <<@ManyToMany>>
         - createdAt : Instant
         - updatedAt : Instant
         --
         + Meeting(title, desc, slot, organizer, participants)
+        .. calls slot.markAsBusy() ..
         + updateTitle(title)
+        + updateDescription(desc)
         + addParticipant(user)
         + removeParticipant(user)
     }
+
+    User       "1" --  "1"   Calendar     : owns >
+    Calendar   "1" --  "0..*" TimeSlot    : contains >
+    Meeting    "1" --  "1"   TimeSlot     : booked on >
+    Meeting   "0..*" -- "1"   User        : organizer >
+    Meeting   "0..*" -- "0..*" User       : participants >
 }
 
-User "1" -- "1" Calendar : owns >
-Calendar "1" -- "0..*" TimeSlot : contains >
-Meeting "1" -- "1" TimeSlot : booked on >
-Meeting "0..*" -- "1" User : organizer >
-Meeting "0..*" -- "0..*" User : participants >
+' ---- EVENT SYSTEM ----
+package "Event-Driven Messaging (RabbitMQ)" as evtpkg #F3E5F5 {
 
-note as N1
-    **Aggregate Boundaries:**
-    • User ↔ Calendar (aggregate root pair)
-    • Calendar manages TimeSlot invariants (overlap detection)
-    • Meeting books a TimeSlot and marks it busy
-end note
-
-@enduml
-
-
-@startuml "Doodle - Layered Architecture"
-
-' ============================================================
-' 3. LAYERED ARCHITECTURE (Component Diagram)
-' ============================================================
-title **Layered Architecture** - Spring Boot Components
-skinparam defaultFontName "Segoe UI"
-skinparam packageStyle rectangle
-skinparam component {
-    BackgroundColor #FEFEFE
-    BorderColor #333333
-}
-
-package "Presentation Layer" as presentation #E8F5E9 {
-    [AuthController] as auth_ctrl
-    [UserController] as user_ctrl
-    [TimeSlotController] as slot_ctrl
-    [MeetingController] as mtg_ctrl
-    [NotificationController] as notif_ctrl
-}
-note right of presentation
-    **/api/v1/auth/**  → AuthController
-    **/api/v1/users/**  → UserController
-    **/api/v1/users/{id}/slots/**  → TimeSlotController
-    **/api/v1/meetings/**  → MeetingController
-    **/api/v1/availability**  → MeetingController
-    **/api/v1/notifications**  → NotificationController
-end note
-
-package "Service Layer" as servicelayer #E3F2FD {
-    [UserService] as user_svc
-    [TimeSlotService] as slot_svc
-    [MeetingService] as mtg_svc
-}
-
-package "Repository Layer" as repolayer #FFF3E0 {
-    [UserRepository] as user_repo
-    [CalendarRepository] as cal_repo
-    [TimeSlotRepository] as slot_repo
-    [MeetingRepository] as mtg_repo
-}
-
-package "Domain Layer" as domainlayer #FFEBEE {
-    [User] as user_ent
-    [Calendar] as cal_ent
-    [TimeSlot] as slot_ent
-    [Meeting] as mtg_ent
-}
-
-package "Cross-Cutting Concerns" as crosscut #F3E5F5 {
-    [SecurityConfig\n+ JwtAuthenticationFilter\n+ JwtService] as sec
-    [RateLimitFilter\n(Token Bucket)] as rate
-    [GlobalExceptionHandler] as errors
-    [CacheConfig\n(Redis)] as cache
-    [RabbitMQConfig\n+ MeetingEventPublisher\n+ NotificationListener] as mq
-    [MetricsConfig\n(Micrometer)] as metrics
-    [OpenApiConfig\n(Swagger UI)] as openapi
-}
-
-' Presentation → Service
-auth_ctrl --> user_repo : (direct)
-user_ctrl --> user_svc
-slot_ctrl --> slot_svc
-mtg_ctrl --> mtg_svc
-notif_ctrl --> mq
-
-' Service → Repository
-user_svc --> user_repo
-slot_svc --> slot_repo
-slot_svc --> cal_repo
-slot_svc --> mtg_repo
-mtg_svc --> mtg_repo
-mtg_svc --> slot_repo
-mtg_svc --> user_repo
-mtg_svc --> cal_repo
-
-' Service → Events
-mtg_svc --> mq : publish events
-
-' Repository → Domain
-user_repo --> user_ent
-cal_repo --> cal_ent
-slot_repo --> slot_ent
-mtg_repo --> mtg_ent
-
-@enduml
-
-
-@startuml "Doodle - Meeting Booking Sequence"
-
-' ============================================================
-' 4. SEQUENCE DIAGRAM - Create Meeting Flow
-' ============================================================
-title **Meeting Booking Flow** - End-to-End with RabbitMQ Notifications
-skinparam defaultFontName "Segoe UI"
-skinparam sequenceArrowThickness 2
-skinparam sequenceParticipant underline
-
-actor "Client" as client
-participant "RateLimitFilter" as rate #F3E5F5
-participant "JwtAuthFilter" as jwt #F3E5F5
-participant "MeetingController" as ctrl #E8F5E9
-participant "MeetingService" as svc #E3F2FD
-participant "TimeSlotRepository" as slotRepo #FFF3E0
-participant "UserRepository" as userRepo #FFF3E0
-participant "MeetingRepository" as mtgRepo #FFF3E0
-database "PostgreSQL" as db #FFF3E0
-participant "MeetingEventPublisher" as pub #F3E5F5
-queue "RabbitMQ" as rabbit #F3E5F5
-participant "NotificationListener" as listener #F3E5F5
-participant "Redis Cache" as redis #FFEBEE
-
-== Authentication ==
-client -> rate : POST /api/v1/meetings\n[Authorization: Bearer <JWT>]
-rate -> rate : Check token bucket
-rate -> jwt : Forward request
-jwt -> jwt : Validate JWT token\nSet SecurityContext
-jwt -> ctrl : Authenticated request
-
-== Meeting Creation ==
-ctrl -> svc : createMeeting(request)
-activate svc
-
-svc -> slotRepo : findById(slotId)
-slotRepo -> db : SELECT time_slot
-slotRepo --> svc : TimeSlot
-
-svc -> svc : Check slot.isBusy()\n(reject if busy)
-
-svc -> userRepo : findById(organizerId)
-userRepo -> db : SELECT user
-userRepo --> svc : User (organizer)
-
-svc -> userRepo : findAllByIdIn(participantIds)
-userRepo -> db : SELECT users
-userRepo --> svc : List<User> (participants)
-
-svc -> svc : new Meeting(title, desc,\nslot, organizer, participants)\n**slot.markAsBusy()** (domain logic)
-
-svc -> slotRepo : save(slot)
-note right: Optimistic lock\n@Version bump
-slotRepo -> db : UPDATE time_slot\nSET busy=true, version=v+1
-
-svc -> mtgRepo : save(meeting)
-mtgRepo -> db : INSERT meeting +\nmeeting_participants
-
-== Cache Eviction ==
-svc -> redis : @CacheEvict("availability")\nevict all entries
-redis --> svc : OK
-
-== Event Publishing (Async) ==
-svc -> pub : publishMeetingCreated(meeting)
-pub -> rabbit : Send to exchange:\n"doodle.meeting.exchange"\nrouting key: "meeting.created"
-rabbit --> pub : ACK
-pub --> svc : (non-blocking)
-
-deactivate svc
-svc --> ctrl : MeetingResponse
-ctrl --> client : 201 Created\n{meeting JSON}
-
-== Asynchronous Notification ==
-rabbit -> listener : @RabbitListener\nhandleMeetingCreated(event)
-activate listener
-listener -> listener : Log notification for\neach participant
-listener -> listener : Store in recentNotifications\n(ConcurrentLinkedDeque)
-deactivate listener
-
-@enduml
-
-
-@startuml "Doodle - Authentication Flow"
-
-' ============================================================
-' 5. SEQUENCE DIAGRAM - Auth Flow
-' ============================================================
-title **Authentication Flow** - Register & Login with JWT
-skinparam defaultFontName "Segoe UI"
-skinparam sequenceArrowThickness 2
-
-actor "Client" as client
-participant "AuthController" as ctrl #E8F5E9
-participant "UserRepository" as repo #FFF3E0
-participant "PasswordEncoder\n(BCrypt)" as encoder #F3E5F5
-participant "JwtService" as jwt #F3E5F5
-database "PostgreSQL" as db #FFF3E0
-
-== Registration ==
-client -> ctrl : POST /api/v1/auth/register\n{name, email, password}
-ctrl -> repo : existsByEmail(email)
-repo -> db : SELECT EXISTS
-repo --> ctrl : false (unique)
-ctrl -> encoder : encode(password)
-encoder --> ctrl : $2a$10$hash...
-ctrl -> ctrl : new User(name, email, hashedPassword)\n(auto-creates Calendar)
-ctrl -> repo : save(user)
-repo -> db : INSERT user + calendar
-repo --> ctrl : User
-ctrl -> jwt : generateToken(userId, email)
-jwt --> ctrl : JWT token (HS256, 24h expiry)
-ctrl --> client : 201 Created\n{userId, email, token}
-
-== Login ==
-client -> ctrl : POST /api/v1/auth/login\n{email, password}
-ctrl -> repo : findByEmail(email)
-repo -> db : SELECT user
-repo --> ctrl : User
-ctrl -> encoder : matches(password, user.password)
-encoder --> ctrl : true ✓
-ctrl -> jwt : generateToken(userId, email)
-jwt --> ctrl : JWT token
-ctrl --> client : 200 OK\n{userId, email, token}
-
-== Authenticated API Call ==
-client -> client : Include header:\nAuthorization: Bearer <token>
-
-@enduml
-
-
-@startuml "Doodle - Infrastructure Diagram"
-
-' ============================================================
-' 6. DEPLOYMENT / INFRASTRUCTURE (Docker Compose)
-' ============================================================
-title **Docker Compose Deployment**
-skinparam defaultFontName "Segoe UI"
-skinparam node {
-    BackgroundColor #FEFEFE
-    BorderColor #333333
-}
-
-cloud "Docker Network: doodle-network" as network {
-
-    node "doodle-app" as app <<Spring Boot 4>> #E3F2FD {
-        component "REST API" as api
-        component "Flyway\nMigrations" as flyway
-        component "JWT Security" as jwtsec
-        component "RabbitMQ\nPublisher" as mqpub
-        component "Redis\nCache Client" as redisclient
-        component "RabbitMQ\nListener" as mqlistener
+    class MeetingEvent <<record\nSerializable>> {
+        + meetingId : UUID
+        + title : String
+        + description : String
+        + organizerId : UUID
+        + organizerName : String
+        + participants : List<ParticipantInfo>
+        + startTime : LocalDateTime
+        + endTime : LocalDateTime
+        + eventType : EventType
+        __ enums __
+        EventType { CREATED, CANCELLED }
+        __ nested record __
+        ParticipantInfo(userId, name, email)
     }
-    portin " :8080" as p8080
 
-    node "doodle-db" as dbnode <<PostgreSQL 17>> #FFF3E0 {
-        database "doodle" as doodledb {
-            collections "users" as t_users
-            collections "calendars" as t_cal
-            collections "time_slots" as t_slots
-            collections "meetings" as t_mtg
-            collections "meeting_participants" as t_mp
-        }
+    class MeetingEventPublisher <<@Component>> {
+        - rabbitTemplate : RabbitTemplate
+        --
+        + publishMeetingCreated(Meeting)
+        + publishMeetingCancelled(Meeting)
+        - toEvent(Meeting, EventType) : MeetingEvent
+        .. failure-tolerant: logs warn, ..
+        .. does NOT break booking ..
     }
-    portin " :5432" as p5432
 
-    node "doodle-redis" as redisnode <<Redis 7>> #FFEBEE {
-        storage "availability cache" as cachestore
+    class NotificationListener <<@Component>> {
+        - recentNotifications : ConcurrentLinkedDeque<NotificationEntry>  (max 50)
+        --
+        + handleMeetingCreated(MeetingEvent)  <<@RabbitListener>>
+        + handleMeetingCancelled(MeetingEvent)  <<@RabbitListener>>
+        + getRecentNotifications() : List<NotificationEntry>
+        - storeNotification(event, type, message)
+        __ inner record __
+        NotificationEntry(timestamp, eventType,
+          meetingId, meetingTitle, organizerName,
+          participantNames, startTime, endTime, message)
     }
-    portin " :6380→6379" as p6379
 
-    node "doodle-rabbitmq" as mqnode <<RabbitMQ 3>> #F3E5F5 {
-        queue "doodle.meeting.created" as q1
-        queue "doodle.meeting.cancelled" as q2
-        component "Topic Exchange:\ndoodle.meeting.exchange" as exchange
+    class RabbitMQConfig <<@Configuration>> {
+        + meetingExchange() : TopicExchange
+        + meetingCreatedQueue() : Queue (durable)
+        + meetingCancelledQueue() : Queue (durable)
+        + meetingCreatedBinding() : Binding
+        + meetingCancelledBinding() : Binding
+        + jsonMessageConverter() : JacksonJsonMessageConverter
+        __ constants __
+        MEETING_EXCHANGE = "doodle.meeting.exchange"
+        MEETING_CREATED_QUEUE = "doodle.meeting.created"
+        MEETING_CANCELLED_QUEUE = "doodle.meeting.cancelled"
+        MEETING_CREATED_ROUTING_KEY = "meeting.created"
+        MEETING_CANCELLED_ROUTING_KEY = "meeting.cancelled"
     }
-    portin " :5672 / :15672" as p5672
 }
 
-p8080 --> api
-flyway --> doodledb : migrate schema
-api --> doodledb : JPA/Hibernate
-redisclient --> cachestore : GET/SET
-mqpub --> exchange : publish
-exchange --> q1 : routing: meeting.created
-exchange --> q2 : routing: meeting.cancelled
-mqlistener --> q1 : consume
-mqlistener --> q2 : consume
+' ---- DTOs ----
+package "DTOs (Java Records)" as dtopkg #E8EAF6 {
 
-note bottom of network
-    **Health Checks:**
-    • PostgreSQL: pg_isready
-    • Redis: redis-cli ping
-    • RabbitMQ: rabbitmq-diagnostics ping
-    • App: /actuator/health
-end note
+    class RegisterRequest <<record>> {
+        + name : String <<@NotBlank, @Size(1..255)>>
+        + email : String <<@NotBlank, @Email>>
+        + password : String <<@NotBlank, @Size(6..128)>>
+    }
+
+    class LoginRequest <<record>> {
+        + email : String <<@NotBlank, @Email>>
+        + password : String <<@NotBlank>>
+    }
+
+    class AuthResponse <<record>> {
+        + userId : UUID
+        + email : String
+        + token : String
+        + tokenType : String = "Bearer"
+    }
+
+    class CreateUserRequest <<record>> {
+        + name : String <<@NotBlank, @Size(1..255)>>
+        + email : String <<@NotBlank, @Email>>
+    }
+
+    class UserResponse <<record>> {
+        + id : UUID
+        + name : String
+        + email : String
+        + calendarId : UUID
+        + createdAt : Instant
+        --
+        + {static} from(User) : UserResponse
+    }
+
+    class CreateTimeSlotRequest <<record>> {
+        + startTime : LocalDateTime <<@NotNull, @Future>>
+        + endTime : LocalDateTime <<@NotNull, @Future>>
+    }
+
+    class UpdateTimeSlotRequest <<record>> {
+        + startTime : LocalDateTime  (optional)
+        + endTime : LocalDateTime  (optional)
+        + busy : Boolean  (optional)
+    }
+
+    class TimeSlotResponse <<record>> {
+        + id : UUID
+        + calendarId : UUID
+        + startTime : LocalDateTime
+        + endTime : LocalDateTime
+        + busy : boolean
+        + createdAt : Instant
+        + updatedAt : Instant
+        --
+        + {static} from(TimeSlot) : TimeSlotResponse
+    }
+
+    class CreateMeetingRequest <<record>> {
+        + slotId : UUID <<@NotNull>>
+        + organizerId : UUID <<@NotNull>>
+        + title : String <<@NotBlank, @Size(1..255)>>
+        + description : String  (optional)
+        + participantIds : Set<UUID> <<@NotEmpty>>
+    }
+
+    class MeetingResponse <<record>> {
+        + id : UUID
+        + title : String
+        + description : String
+        + timeSlot : TimeSlotResponse
+        + organizer : UserResponse
+        + participants : List<UserResponse>
+        + createdAt : Instant
+        + updatedAt : Instant
+        --
+        + {static} from(Meeting) : MeetingResponse
+    }
+
+    class AvailabilityResponse <<record>> {
+        + from : LocalDateTime
+        + to : LocalDateTime
+        + users : List<UserAvailability>
+        __ nested record __
+        UserAvailability(userId, userName,
+          freeSlots, busySlots)
+    }
+}
+
+' ---- EXCEPTIONS ----
+package "Exception Handling" as excpkg #FFF9C4 {
+
+    class GlobalExceptionHandler <<@RestControllerAdvice>> {
+        + handleResourceNotFound() → 404
+        + handleSlotNotAvailable() → 409
+        + handleSlotOverlap() → 409
+        + handleDuplicateResource() → 409
+        + handleIllegalArgument() → 400
+        + handleIllegalState() → 409
+        + handleOptimisticLocking() → 409
+        + handleValidation() → 400
+        + handleGenericException() → 500
+        __ response records __
+        ErrorResponse(status, message, timestamp)
+        ValidationErrorResponse(status, message, errors, timestamp)
+    }
+
+    class ResourceNotFoundException <<RuntimeException>> {
+        - resourceType : String
+        - resourceId : Object
+    }
+
+    class SlotNotAvailableException <<RuntimeException>> {
+        - slotId : UUID
+    }
+
+    class SlotOverlapException <<RuntimeException>> {
+    }
+
+    class DuplicateResourceException <<RuntimeException>> {
+    }
+
+    GlobalExceptionHandler ..> ResourceNotFoundException
+    GlobalExceptionHandler ..> SlotNotAvailableException
+    GlobalExceptionHandler ..> SlotOverlapException
+    GlobalExceptionHandler ..> DuplicateResourceException
+}
+
+' ---- CONFIGS ----
+package "Configuration" as cfgpkg #E0E0E0 {
+
+    class CacheConfig <<@Configuration\n@Profile("!test")>> {
+        + cacheManager(RedisConnectionFactory) : CacheManager
+        .. Jackson + JavaTimeModule ..
+        .. GenericJackson2JsonRedisSerializer ..
+        .. TTL: 30 s, no nulls ..
+    }
+
+    class MetricsConfig <<@Configuration>> {
+        + doodleMetrics(MeterRegistry) : DoodleMetrics
+        __ DoodleMetrics (inner) __
+        slots.created (counter)
+        slots.deleted (counter)
+        meetings.booked (counter)
+        meetings.cancelled (counter)
+        meetings.conflicts (counter)
+        slots.overlap_rejected (counter)
+        availability.query.duration (timer)
+    }
+
+    class OpenApiConfig <<@Configuration>> {
+        + doodleOpenAPI() : OpenAPI
+        .. JWT bearerAuth scheme ..
+        .. Swagger UI: /swagger-ui.html ..
+        .. OpenAPI spec: /api-docs ..
+    }
+}
+
+' ==== WIRING ====
+' Filters → Controllers
+JwtAuthenticationFilter ..> JwtService : validates tokens
+filters -[hidden]down-> ctrlpkg
+
+' Controllers → Services
+AuthController        --> UserRepository    : direct
+AuthController        --> JwtService        : generate token
+UserController        --> UserService
+TimeSlotController    --> TimeSlotService
+MeetingController     --> MeetingService
+NotificationController --> NotificationListener
+
+' Services → Repositories
+UserService           --> UserRepository
+TimeSlotService       --> TimeSlotRepository
+TimeSlotService       --> CalendarRepository
+TimeSlotService       --> MeetingRepository
+MeetingService        --> MeetingRepository
+MeetingService        --> TimeSlotRepository
+MeetingService        --> UserRepository
+MeetingService        --> CalendarRepository
+
+' Services → Events
+MeetingService        --> MeetingEventPublisher : publishMeetingCreated/Cancelled
+
+' Services → Metrics
+MeetingService        ..> MetricsConfig : counter++
+TimeSlotService       ..> MetricsConfig : counter++
 
 @enduml
 
 
-@startuml "Doodle - ER Diagram"
+' ================================================================
+@startuml "Doodle - 4. Database ER Diagram"
 
 ' ============================================================
-' 7. DATABASE SCHEMA (ER Diagram)
+' 4. DATABASE SCHEMA — Flyway-managed, with indexes & constraints
 ' ============================================================
-title **Database Schema** - PostgreSQL (Flyway Managed)
+title **4. Database Schema** — PostgreSQL 17 (Flyway V1–V3)
 skinparam defaultFontName "Segoe UI"
 
 entity "users" as users {
     * **id** : UUID <<PK>>
     --
-    * name : VARCHAR(255)
-    * email : VARCHAR(255) <<unique>>
-    * password : VARCHAR(255)
-    * created_at : TIMESTAMP
-    * updated_at : TIMESTAMP
+    * name : VARCHAR(255) NOT NULL
+    * email : VARCHAR(255) NOT NULL <<uk_users_email>>
+    * password : VARCHAR(255) NOT NULL  (V3)
+    * created_at : TIMESTAMP NOT NULL DEFAULT NOW()
+    * updated_at : TIMESTAMP NOT NULL DEFAULT NOW()
+    --
+    <<idx_users_email>>
 }
 
 entity "calendars" as calendars {
     * **id** : UUID <<PK>>
     --
-    * user_id : UUID <<FK, unique>>
-    * created_at : TIMESTAMP
+    * user_id : UUID NOT NULL <<uk_calendars_user, FK→users>>
+    * created_at : TIMESTAMP NOT NULL DEFAULT NOW()
+    --
+    ON DELETE CASCADE from users
 }
 
 entity "time_slots" as time_slots {
     * **id** : UUID <<PK>>
     --
-    * calendar_id : UUID <<FK>>
-    * start_time : TIMESTAMP
-    * end_time : TIMESTAMP
-    * is_busy : BOOLEAN
-    * version : BIGINT <<optimistic lock>>
-    * created_at : TIMESTAMP
-    * updated_at : TIMESTAMP
+    * calendar_id : UUID NOT NULL <<FK→calendars>>
+    * start_time : TIMESTAMP NOT NULL
+    * end_time : TIMESTAMP NOT NULL
+    * is_busy : BOOLEAN NOT NULL DEFAULT FALSE
+    * version : BIGINT NOT NULL DEFAULT 0  <<optimistic lock>>
+    * created_at : TIMESTAMP NOT NULL DEFAULT NOW()
+    * updated_at : TIMESTAMP NOT NULL DEFAULT NOW()
+    --
+    <<chk_time_slots_time_range>> end_time > start_time
+    <<excl_time_slots_no_overlap>> GiST (V2)
+      calendar_id WITH =
+      tsrange(start, end, '[)') WITH &&
+    --
+    <<idx_time_slots_calendar_time>>
+    <<idx_time_slots_calendar_busy>>
+    ON DELETE CASCADE from calendars
 }
 
 entity "meetings" as meetings {
     * **id** : UUID <<PK>>
     --
-    * title : VARCHAR(255)
+    * title : VARCHAR(255) NOT NULL
     description : TEXT
-    * time_slot_id : UUID <<FK, unique>>
-    * organizer_id : UUID <<FK>>
-    * created_at : TIMESTAMP
-    * updated_at : TIMESTAMP
+    * time_slot_id : UUID NOT NULL <<uk_meetings_time_slot, FK→time_slots>>
+    * organizer_id : UUID NOT NULL <<FK→users>>
+    * created_at : TIMESTAMP NOT NULL DEFAULT NOW()
+    * updated_at : TIMESTAMP NOT NULL DEFAULT NOW()
+    --
+    <<idx_meetings_organizer>>
+    <<idx_meetings_time_slot>>
+    ON DELETE CASCADE
 }
 
 entity "meeting_participants" as mp {
-    * **meeting_id** : UUID <<FK, PK>>
-    * **user_id** : UUID <<FK, PK>>
+    * **meeting_id** : UUID <<PK, FK→meetings>>
+    * **user_id** : UUID <<PK, FK→users>>
+    --
+    <<idx_meeting_participants_user>>
+    ON DELETE CASCADE
 }
 
-users ||--|| calendars : "1:1"
-calendars ||--o{ time_slots : "1:N"
-time_slots ||--o| meetings : "1:0..1"
-users ||--o{ meetings : "organizer"
-meetings }o--o{ users : "participants"
-meetings ||--o{ mp
-mp }o--|| users
+users      ||--||   calendars    : "1:1  (user_id)"
+calendars  ||--o{   time_slots   : "1:N  (calendar_id)"
+time_slots ||--o|   meetings     : "1:0..1  (time_slot_id)"
+users      ||--o{   meetings     : "1:N  organizer (organizer_id)"
+meetings   ||--o{   mp           : "1:N"
+users      ||--o{   mp           : "1:N"
 
-@enduml
-
-
-@startuml "Doodle - Availability Query Flow"
-
-' ============================================================
-' 8. SEQUENCE DIAGRAM - Availability Query (with Redis Cache)
-' ============================================================
-title **Aggregated Availability Query** - Redis Caching Flow
-skinparam defaultFontName "Segoe UI"
-skinparam sequenceArrowThickness 2
-
-actor "Client" as client
-participant "MeetingController" as ctrl #E8F5E9
-participant "MeetingService" as svc #E3F2FD
-participant "Redis Cache" as redis #FFEBEE
-participant "UserRepository" as urepo #FFF3E0
-participant "TimeSlotRepository" as trepo #FFF3E0
-database "PostgreSQL" as db #FFF3E0
-
-== Cache HIT ==
-client -> ctrl : GET /api/v1/availability\n?userIds=A,B&from=...&to=...
-ctrl -> svc : getAggregatedAvailability(...)
-svc -> redis : @Cacheable("availability")\nLookup key
-redis --> svc : **HIT** → AvailabilityResponse
-svc --> ctrl : cached response
-ctrl --> client : 200 OK (fast, ~1ms)
-
-== Cache MISS ==
-client -> ctrl : GET /api/v1/availability\n?userIds=A,B&from=...&to=...
-ctrl -> svc : getAggregatedAvailability(...)
-svc -> redis : @Cacheable("availability")\nLookup key
-redis --> svc : **MISS**
-
-svc -> urepo : findAllByIdIn(userIds)
-urepo -> db : SELECT users
-urepo --> svc : List<User>
-
-svc -> trepo : findByCalendarIdsAndTimeRange(...)
-trepo -> db : SELECT time_slots\nWHERE calendar_id IN (...)
-trepo --> svc : List<TimeSlot>
-
-svc -> svc : Group slots by user\nSplit into free/busy
-svc -> redis : Store result (TTL: 30s)
-redis --> svc : OK
-
-svc --> ctrl : AvailabilityResponse
-ctrl --> client : 200 OK
-
-note over redis
-    Cache is **evicted** when:
-    • Meeting created (@CacheEvict)
-    • Meeting cancelled (@CacheEvict)
-    • TimeSlot created/updated/deleted
-    TTL: 30 seconds
+note as N_MIG
+    **Flyway Migrations:**
+    V1 — Tables, constraints, 6 indexes
+    V2 — btree_gist extension + exclusion constraint
+    V3 — password column for JWT auth
 end note
 
 @enduml
 
+
+' ================================================================
+@startuml "Doodle - 5. HTTP Request Pipeline"
+
+' ============================================================
+' 5. HTTP REQUEST PROCESSING PIPELINE
+' ============================================================
+title **5. HTTP Request Processing Pipeline**
+skinparam defaultFontName "Segoe UI"
+skinparam activityBackgroundColor #FEFEFE
+skinparam activityBorderColor #333333
+
+start
+
+:Incoming HTTP Request;
+
+partition "**RateLimitFilter**" #F3E5F5 {
+    :Extract client IP\n(X-Forwarded-For or remoteAddr);
+    :Lookup/create TokenBucket\nfor this IP;
+    if (bucket.tryConsume()?) then (tokens available)
+    else (exhausted)
+        :Return **429 Too Many Requests**\n{ status: 429, message: "Rate limit exceeded" };
+        stop
+    endif
+}
+
+partition "**JwtAuthenticationFilter**" #F3E5F5 {
+    if (Authorization header present\nand starts with "Bearer "?) then (yes)
+        :Extract JWT token;
+        if (jwtService.isTokenValid(token)?) then (valid)
+            :Extract userId + email from claims;
+            :Set SecurityContext\n(UsernamePasswordAuthenticationToken);
+        else (invalid / expired)
+            :Skip — no auth set;
+        endif
+    else (no header)
+        :Skip — anonymous request;
+    endif
+}
+
+partition "**SecurityFilterChain**" #E8F5E9 {
+    if (Path matches permitAll?\n(/api/v1/auth/**, /swagger-ui/**,\n/actuator/**, /api/v1/notifications,\n/, /index.html, /css/**, /js/**)) then (yes)
+        :Allow through;
+    else (protected endpoint)
+        if (SecurityContext has\nauthentication?) then (yes)
+            :Allow through;
+        else (no)
+            :Return **403 Forbidden**;
+            stop
+        endif
+    endif
+}
+
+partition "**Controller → Service → Repository**" #E3F2FD {
+    :@RestController dispatches\nto @Service method;
+    :@Service executes business logic\n(@Transactional, @Cacheable, @CacheEvict);
+    :Repository executes JPQL / SQL\nvia Hibernate + PostgreSQL;
+}
+
+partition "**GlobalExceptionHandler**" #FFF9C4 {
+    if (Exception thrown?) then (yes)
+        :Map exception to HTTP response:
+        ResourceNotFoundException → 404
+        SlotNotAvailableException → 409
+        SlotOverlapException → 409
+        DuplicateResourceException → 409
+        OptimisticLockingFailure → 409
+        ValidationException → 400
+        IllegalArgument → 400
+        Other → 500;
+    else (no)
+        :Return success response\n(200 / 201 / 204);
+    endif
+}
+
+stop
+
+@enduml
+
+
+' ================================================================
+@startuml "Doodle - 6. Authentication Sequence"
+
+' ============================================================
+' 6. SEQUENCE — Registration & Login
+' ============================================================
+title **6. Authentication Flow** — Register & Login with JWT
+skinparam defaultFontName "Segoe UI"
+skinparam sequenceArrowThickness 2
+
+actor       "Client"             as client
+participant "AuthController"     as ctrl      #E8F5E9
+participant "UserRepository"     as repo      #FFF3E0
+participant "PasswordEncoder\n(BCrypt)"  as enc #F3E5F5
+participant "JwtService\n(HS256)"          as jwt #F3E5F5
+database    "PostgreSQL"         as db        #FFF3E0
+
+== Registration ==
+client -> ctrl : POST /api/v1/auth/register\n{ name, email, password }
+ctrl -> ctrl : @Valid — check @NotBlank, @Email, @Size
+ctrl -> repo : existsByEmail(email)
+repo -> db   : SELECT EXISTS FROM users WHERE email = ?
+repo --> ctrl : false
+ctrl -> enc  : encode(password)
+enc --> ctrl  : "$2a$10$..." (BCrypt hash)
+ctrl -> ctrl  : new User(name, email, hashedPassword)\n→ auto-creates Calendar in constructor
+ctrl -> repo : save(user)
+repo -> db   : BEGIN\n  INSERT INTO users (...)\n  INSERT INTO calendars (...)\nCOMMIT
+repo --> ctrl : User (persisted)
+ctrl -> jwt  : generateToken(userId, email)
+jwt --> ctrl  : "eyJhbG..." (HS256, exp=24h)
+ctrl --> client : **201 Created**\n{ userId, email, token, tokenType: "Bearer" }
+
+== Registration — Duplicate Email ==
+client -> ctrl : POST /api/v1/auth/register\n{ name, "existing@email.com", password }
+ctrl -> repo : existsByEmail(email)
+repo --> ctrl : true
+ctrl --> client : **409 Conflict**\n{ "User with email '...' already exists" }
+
+== Login ==
+client -> ctrl : POST /api/v1/auth/login\n{ email, password }
+ctrl -> repo : findByEmail(email)
+repo -> db   : SELECT * FROM users WHERE email = ?
+repo --> ctrl : User
+ctrl -> enc  : matches(rawPassword, user.password)
+enc --> ctrl  : true ✓
+ctrl -> jwt  : generateToken(userId, email)
+jwt --> ctrl  : JWT token
+ctrl --> client : **200 OK**\n{ userId, email, token, tokenType: "Bearer" }
+
+== Login — Wrong Password ==
+client -> ctrl : POST /api/v1/auth/login\n{ email, wrongPassword }
+ctrl -> repo : findByEmail(email)
+repo --> ctrl : User
+ctrl -> enc  : matches(wrongPassword, user.password)
+enc --> ctrl  : false ✗
+ctrl --> client : **400 Bad Request**\n{ "Invalid email or password" }
+
+@enduml
+
+
+' ================================================================
+@startuml "Doodle - 7. TimeSlot CRUD Sequence"
+
+' ============================================================
+' 7. SEQUENCE — TimeSlot CRUD Operations
+' ============================================================
+title **7. TimeSlot CRUD Flow** — Create / Update / Delete / Query
+skinparam defaultFontName "Segoe UI"
+skinparam sequenceArrowThickness 2
+
+actor       "Client"              as client
+participant "TimeSlotController"  as ctrl   #E8F5E9
+participant "TimeSlotService"     as svc    #E3F2FD
+participant "CalendarRepository"  as calR   #FFF3E0
+participant "TimeSlotRepository"  as slotR  #FFF3E0
+participant "MeetingRepository"   as mtgR   #FFF3E0
+database    "PostgreSQL"          as db     #FFF3E0
+participant "DoodleMetrics"       as met    #E0E0E0
+participant "Redis Cache"         as redis  #FFEBEE
+
+== Create TimeSlot ==
+client -> ctrl : POST /api/v1/users/{userId}/slots\n{ startTime, endTime }
+ctrl -> svc : createTimeSlot(userId, request)
+activate svc
+svc -> calR : findByUserId(userId)
+calR -> db  : SELECT calendar WHERE user_id = ?
+calR --> svc : Calendar
+svc -> svc  : validate endTime > startTime
+svc -> slotR : existsOverlappingSlotInCalendar(calId, start, end)
+slotR -> db : SELECT COUNT > 0 ... overlap check
+slotR --> svc : false (no overlap)
+svc -> svc  : new TimeSlot(calendar, start, end)\nbusy = false, version = 0
+svc -> slotR : save(slot)
+slotR -> db : INSERT INTO time_slots (...)
+svc -> met  : slotCreated()  // counter++
+svc -> redis : @CacheEvict("availability", allEntries=true)
+deactivate svc
+svc --> ctrl : TimeSlotResponse
+ctrl --> client : **201 Created**
+
+== Create — Overlap Detected ==
+client -> ctrl : POST /api/v1/users/{userId}/slots\n{ overlapping times }
+ctrl -> svc : createTimeSlot(...)
+svc -> slotR : existsOverlappingSlotInCalendar(...)
+slotR --> svc : true (overlap!)
+svc -> met  : slotOverlapRejected()
+svc --> ctrl : throw SlotOverlapException
+ctrl --> client : **409 Conflict**\n{ "Time slot overlaps with existing slot" }
+
+== Update TimeSlot ==
+client -> ctrl : PUT /api/v1/users/{userId}/slots/{slotId}\n{ startTime?, endTime?, busy? }
+ctrl -> svc : updateTimeSlot(userId, slotId, request)
+activate svc
+svc -> calR : findByUserId(userId) → Calendar
+svc -> slotR : findByIdAndCalendarId(slotId, calId) → TimeSlot
+
+alt Time range changed
+    svc -> mtgR : existsByTimeSlotId(slotId)
+    mtgR --> svc : false (no meeting)
+    svc -> slotR : existsOverlappingSlot(calId, slotId, newStart, newEnd)
+    slotR --> svc : false (no overlap)
+    svc -> svc : slot.updateTimeRange(newStart, newEnd)
+end
+
+alt Busy status changed
+    svc -> svc : slot.markAsBusy() or slot.markAsFree()
+end
+
+svc -> slotR : save(slot)
+svc -> redis : @CacheEvict("availability", allEntries=true)
+deactivate svc
+ctrl --> client : **200 OK** TimeSlotResponse
+
+== Delete TimeSlot ==
+client -> ctrl : DELETE /api/v1/users/{userId}/slots/{slotId}
+ctrl -> svc : deleteTimeSlot(userId, slotId)
+svc -> slotR : delete(slot)
+slotR -> db : DELETE FROM time_slots WHERE id = ?
+svc -> met : slotDeleted()
+svc -> redis : @CacheEvict("availability", allEntries=true)
+ctrl --> client : **204 No Content**
+
+== Query TimeSlots (Paginated) ==
+client -> ctrl : GET /api/v1/users/{userId}/slots\n?from=...&to=...&busy=false&page=0&size=50
+ctrl -> svc : getTimeSlots(userId, from, to, busy, pageable)
+svc -> calR : findByUserId(userId)
+svc -> slotR : findByCalendarIdAndTimeRangeAndBusy(calId, from, to, false, pageable)
+slotR -> db : SELECT ... ORDER BY start_time ASC\nLIMIT 50 OFFSET 0
+slotR --> svc : Page<TimeSlot>
+svc --> ctrl : Page<TimeSlotResponse>
+ctrl --> client : **200 OK**\n{ content: [...], totalElements, totalPages, ... }
+
+@enduml
+
+
+' ================================================================
+@startuml "Doodle - 8. Meeting Booking Sequence"
+
+' ============================================================
+' 8. SEQUENCE — Meeting Creation (full detail)
+' ============================================================
+title **8. Meeting Booking Flow** — With Optimistic Locking, RabbitMQ, Redis
+skinparam defaultFontName "Segoe UI"
+skinparam sequenceArrowThickness 2
+
+actor       "Client"                as client
+participant "MeetingController"     as ctrl      #E8F5E9
+participant "MeetingService"        as svc       #E3F2FD
+participant "TimeSlotRepository"    as slotR     #FFF3E0
+participant "UserRepository"        as userR     #FFF3E0
+participant "MeetingRepository"     as mtgR      #FFF3E0
+database    "PostgreSQL"            as db        #FFF3E0
+participant "DoodleMetrics"         as met       #E0E0E0
+participant "MeetingEventPublisher" as pub       #F3E5F5
+queue       "RabbitMQ"              as rabbit    #F3E5F5
+participant "NotificationListener"  as listener  #F3E5F5
+participant "Redis Cache"           as redis     #FFEBEE
+
+client -> ctrl : POST /api/v1/meetings\n{ slotId, organizerId, title, desc, participantIds }
+ctrl -> ctrl : @Valid — check @NotNull, @NotBlank, @NotEmpty
+ctrl -> svc : createMeeting(request)
+activate svc #E3F2FD
+
+== 1. Validate Slot ==
+svc -> slotR : findById(slotId)
+slotR -> db  : SELECT * FROM time_slots WHERE id = ?
+slotR --> svc : TimeSlot (version = N)
+
+alt Slot is busy
+    svc -> met : bookingConflict()
+    svc --> ctrl : throw SlotNotAvailableException
+    ctrl --> client : **409 Conflict**\n{ "Time slot is not available" }
+end
+
+== 2. Validate Organizer ==
+svc -> userR : findById(organizerId)
+userR -> db  : SELECT * FROM users WHERE id = ?
+userR --> svc : User (organizer)
+
+== 3. Validate Participants ==
+svc -> userR : findAllByIdIn(participantIds)
+userR -> db  : SELECT * FROM users WHERE id IN (...)
+userR --> svc : List<User>
+svc -> svc : verify all IDs found\n(throw 404 if any missing)
+
+== 4. Create Meeting (Domain Logic) ==
+svc -> svc : new Meeting(title, desc, slot, organizer, participants)
+note right
+    Constructor calls:
+    **slot.markAsBusy()**
+    → sets busy = true
+    → throws IllegalStateException
+       if already busy
+end note
+
+== 5. Persist (Optimistic Lock) ==
+svc -> slotR : save(slot)
+slotR -> db  : UPDATE time_slots\nSET busy = true, version = N+1\nWHERE id = ? AND version = N
+note right
+    If version mismatch →
+    ObjectOptimisticLockingFailureException
+    → mapped to **409 Conflict** by
+    GlobalExceptionHandler
+end note
+
+svc -> mtgR : save(meeting)
+mtgR -> db  : INSERT INTO meetings (...)\nINSERT INTO meeting_participants (...)
+
+== 6. Metrics ==
+svc -> met : meetingBooked()
+
+== 7. Cache Eviction ==
+svc -> redis : @CacheEvict("availability", allEntries = true)
+
+== 8. Event Publishing ==
+svc -> pub : publishMeetingCreated(meeting)
+activate pub
+pub -> pub : toEvent(meeting, CREATED)\n→ MeetingEvent record
+pub -> rabbit : convertAndSend(\n  exchange: "doodle.meeting.exchange",\n  routingKey: "meeting.created",\n  body: MeetingEvent as JSON)
+rabbit --> pub : ACK
+deactivate pub
+
+deactivate svc
+svc --> ctrl : MeetingResponse
+ctrl --> client : **201 Created**\n{ id, title, timeSlot, organizer, participants, ... }
+
+== 9. Async Notification (decoupled) ==
+rabbit -> listener : @RabbitListener(queues = "doodle.meeting.created")
+activate listener
+listener -> listener : Log "Sending invitation" for each participant
+listener -> listener : storeNotification() →\nConcurrentLinkedDeque (max 50)
+deactivate listener
+
+@enduml
+
+
+' ================================================================
+@startuml "Doodle - 9. Meeting Cancellation Sequence"
+
+' ============================================================
+' 9. SEQUENCE — Meeting Cancellation
+' ============================================================
+title **9. Meeting Cancellation Flow**
+skinparam defaultFontName "Segoe UI"
+skinparam sequenceArrowThickness 2
+
+actor       "Client"                as client
+participant "MeetingController"     as ctrl      #E8F5E9
+participant "MeetingService"        as svc       #E3F2FD
+participant "MeetingRepository"     as mtgR      #FFF3E0
+participant "TimeSlotRepository"    as slotR     #FFF3E0
+database    "PostgreSQL"            as db        #FFF3E0
+participant "DoodleMetrics"         as met       #E0E0E0
+participant "MeetingEventPublisher" as pub       #F3E5F5
+queue       "RabbitMQ"              as rabbit    #F3E5F5
+participant "NotificationListener"  as listener  #F3E5F5
+participant "Redis Cache"           as redis     #FFEBEE
+
+client -> ctrl : DELETE /api/v1/meetings/{meetingId}
+ctrl -> svc : cancelMeeting(meetingId)
+activate svc
+
+svc -> mtgR : findByIdWithDetails(meetingId)
+mtgR -> db  : SELECT m, ts, org, p FROM Meeting m\nLEFT JOIN FETCH ... WHERE m.id = ?
+mtgR --> svc : Meeting (with slot, organizer, participants)
+
+== Free the TimeSlot ==
+svc -> svc : slot.markAsFree()\n→ busy = false
+svc -> slotR : save(slot)
+slotR -> db : UPDATE time_slots SET busy = false, version = v+1
+
+== Publish Cancellation Event (before delete) ==
+svc -> pub : publishMeetingCancelled(meeting)
+pub -> rabbit : routingKey: "meeting.cancelled"
+
+== Delete Meeting ==
+svc -> mtgR : delete(meeting)
+mtgR -> db : DELETE FROM meeting_participants ...\nDELETE FROM meetings ...
+svc -> met : meetingCancelled()
+svc -> redis : @CacheEvict("availability", allEntries = true)
+
+deactivate svc
+ctrl --> client : **204 No Content**
+
+== Async Notification ==
+rabbit -> listener : handleMeetingCancelled(event)
+listener -> listener : Log "Sending cancellation"\nStore in recentNotifications
+
+@enduml
+
+
+' ================================================================
+@startuml "Doodle - 10. Availability Query with Redis"
+
+' ============================================================
+' 10. SEQUENCE — Aggregated Availability (Redis Caching)
+' ============================================================
+title **10. Aggregated Availability Query** — Redis Caching + Micrometer Timer
+skinparam defaultFontName "Segoe UI"
+skinparam sequenceArrowThickness 2
+
+actor       "Client"              as client
+participant "MeetingController"   as ctrl   #E8F5E9
+participant "MeetingService"      as svc    #E3F2FD
+participant "Redis Cache"         as redis  #FFEBEE
+participant "DoodleMetrics"       as met    #E0E0E0
+participant "UserRepository"      as urepo  #FFF3E0
+participant "TimeSlotRepository"  as trepo  #FFF3E0
+database    "PostgreSQL"          as db     #FFF3E0
+
+== Cache HIT (fast path) ==
+client -> ctrl : GET /api/v1/availability?userIds=A,B&from=...&to=...
+ctrl -> svc : getAggregatedAvailability(userIds, from, to)
+svc -> redis : @Cacheable("availability")\nkey = hash(userIds)+"-"+from+"-"+to
+redis --> svc : **HIT** → AvailabilityResponse (JSON deserialized)
+svc --> ctrl : AvailabilityResponse
+ctrl --> client : **200 OK** (fast, ~1ms)
+
+== Cache MISS (DB query) ==
+client -> ctrl : GET /api/v1/availability?userIds=A,B&from=...&to=...
+ctrl -> svc : getAggregatedAvailability(userIds, from, to)
+svc -> redis : @Cacheable lookup
+redis --> svc : **MISS**
+
+svc -> met : startAvailabilityQuery() → Timer.Sample
+
+svc -> urepo : findAllByIdIn(userIds)
+urepo -> db  : SELECT * FROM users WHERE id IN (A, B)
+urepo --> svc : [UserA, UserB]
+
+svc -> svc : Collect calendarIds from users
+
+svc -> trepo : findByCalendarIdsAndTimeRange(calendarIds, from, to)
+trepo -> db  : SELECT ts FROM time_slots\nWHERE calendar_id IN (...)\nAND start_time >= ? AND end_time <= ?\nORDER BY calendar_id, start_time
+trepo --> svc : List<TimeSlot>
+
+svc -> svc : Group by calendar (user)\nPartition into free / busy slots
+svc -> svc : Build AvailabilityResponse
+
+svc -> met : stopAvailabilityQuery(sample)\n→ "doodle.availability.query.duration"
+
+svc -> redis : Store result\n(TTL: 30 seconds, JSON serialized\nwith JavaTimeModule)
+
+svc --> ctrl : AvailabilityResponse
+ctrl --> client : **200 OK**\n{ from, to, users: [ { userId, freeSlots, busySlots } ] }
+
+note over redis
+    **Eviction triggers:**
+    • MeetingService.createMeeting()
+    • MeetingService.cancelMeeting()
+    • TimeSlotService.create/update/delete()
+    All use @CacheEvict(allEntries = true)
+end note
+
+@enduml
+
+
+' ================================================================
+@startuml "Doodle - 11. Concurrent Double-Booking Prevention"
+
+' ============================================================
+' 11. SEQUENCE — Optimistic Locking (Concurrent Booking Race)
+' ============================================================
+title **11. Double-Booking Prevention** — Optimistic Locking Race Condition
+skinparam defaultFontName "Segoe UI"
+skinparam sequenceArrowThickness 2
+
+participant "Thread A\n(Alice books)" as A #E8F5E9
+participant "Thread B\n(Bob books)"   as B #FFEBEE
+participant "MeetingService"          as svc #E3F2FD
+participant "TimeSlotRepository"      as repo #FFF3E0
+database    "PostgreSQL"              as db #FFF3E0
+participant "GlobalExceptionHandler"  as geh #FFF9C4
+
+note over db
+    TimeSlot row:
+    id = X, busy = false, **version = 0**
+end note
+
+== Both threads read the same slot ==
+A -> svc : createMeeting(slotId = X)
+activate A
+svc -> repo : findById(X)
+repo -> db  : SELECT ... WHERE id = X
+repo --> svc : TimeSlot { busy=false, version=**0** }
+A -> svc : slot.isBusy() → false ✓
+
+B -> svc : createMeeting(slotId = X)
+activate B
+svc -> repo : findById(X)
+repo -> db  : SELECT ... WHERE id = X
+repo --> svc : TimeSlot { busy=false, version=**0** }
+B -> svc : slot.isBusy() → false ✓
+
+== Thread A saves first ==
+A -> svc : slot.markAsBusy()
+A -> repo : save(slot)
+repo -> db : UPDATE time_slots\nSET busy=true, **version=1**\nWHERE id=X AND **version=0**
+note right: 1 row affected ✓
+repo --> A : success
+A -> svc : save(meeting)
+A --> A : **201 Created** ✓
+deactivate A
+
+== Thread B tries to save — VERSION MISMATCH ==
+B -> svc : slot.markAsBusy()
+B -> repo : save(slot)
+repo -> db : UPDATE time_slots\nSET busy=true, **version=1**\nWHERE id=X AND **version=0**
+note right #FFCDD2
+    **0 rows affected!**
+    version is now 1, not 0
+end note
+repo --> B : ObjectOptimisticLockingFailureException
+B -> geh : handleOptimisticLocking()
+geh --> B : **409 Conflict**\n{ "Resource modified by another request.\nPlease retry." }
+deactivate B
+
+note over db
+    **Result:** Only 1 meeting booked.
+    Verified by ConcurrentBookingTest
+    (10 threads, 1 success, 9 conflicts)
+end note
+
+@enduml
+
+
+' ================================================================
+@startuml "Doodle - 12. RabbitMQ Topology"
+
+' ============================================================
+' 12. RABBITMQ TOPOLOGY — Exchanges, Queues, Bindings
+' ============================================================
+title **12. RabbitMQ Topology** — Event-Driven Meeting Notifications
+skinparam defaultFontName "Segoe UI"
+skinparam componentStyle rectangle
+
+package "Producer Side" as prod #E3F2FD {
+    component "MeetingService" as msvc
+    component "MeetingEventPublisher" as mep
+    msvc -> mep : publishMeetingCreated(meeting)\npublishMeetingCancelled(meeting)
+}
+
+package "RabbitMQ Broker" as broker #F3E5F5 {
+    component "**Topic Exchange**\ndoodle.meeting.exchange" as exchange
+
+    queue "**doodle.meeting.created**\n(durable)" as q_created
+    queue "**doodle.meeting.cancelled**\n(durable)" as q_cancelled
+
+    exchange --> q_created   : binding: **meeting.created**
+    exchange --> q_cancelled : binding: **meeting.cancelled**
+}
+
+package "Consumer Side" as cons #E8F5E9 {
+    component "NotificationListener" as nl
+    component "recentNotifications\n(ConcurrentLinkedDeque\nmax 50 entries)" as store
+
+    nl -> store : storeNotification()
+}
+
+package "REST Endpoint" as rest #FFF3E0 {
+    component "NotificationController\nGET /api/v1/notifications" as nc
+    nc -> store : getRecentNotifications()
+}
+
+mep --> exchange : convertAndSend()\nJSON (JacksonJsonMessageConverter)
+q_created --> nl   : @RabbitListener\nhandleMeetingCreated()
+q_cancelled --> nl : @RabbitListener\nhandleMeetingCancelled()
+
+note bottom of broker
+    **Message format:** MeetingEvent (JSON)
+    { meetingId, title, description,
+      organizerId, organizerName,
+      participants: [{ userId, name, email }],
+      startTime, endTime,
+      eventType: CREATED | CANCELLED }
+end note
+
+note right of mep
+    **Failure-tolerant:**
+    try/catch around rabbitTemplate.convertAndSend()
+    If RabbitMQ is down → log.warn()
+    Booking succeeds regardless
+end note
+
+@enduml
