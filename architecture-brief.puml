@@ -1,0 +1,195 @@
+@startuml "Doodle - Brief Overview"
+
+title **Doodle Scheduling Platform** — Architecture Overview
+skinparam defaultFontName "Segoe UI"
+skinparam shadowing true
+skinparam linetype ortho
+
+actor "User" as user
+rectangle "Frontend SPA\n(HTML/CSS/JS)" as fe #E8F5E9
+rectangle "Spring Boot 4 API\n:8080" as api #E3F2FD
+database "PostgreSQL 17\n:5432" as pg #FFF3E0
+database "Redis 7\n:6379" as redis #FFEBEE
+queue "RabbitMQ 3\n:5672" as rmq #F3E5F5
+
+user --> fe
+fe --> api : REST /api/v1/**
+api --> pg : JPA + Flyway
+api --> redis : Cache (30s TTL)
+api --> rmq : Meeting events
+
+@enduml
+
+
+@startuml "Doodle - Brief Domain Model"
+
+title **Domain Model**
+skinparam defaultFontName "Segoe UI"
+skinparam classAttributeIconSize 0
+skinparam class { BackgroundColor #FEFEFE\nBorderColor #333 }
+
+class User <<Entity>> {
+  id : UUID
+  name, email, password
+}
+
+class Calendar <<Entity>> {
+  id : UUID
+  validateNoOverlap()
+}
+
+class TimeSlot <<Entity>> {
+  id : UUID
+  startTime, endTime
+  busy : boolean
+  version : Long <<@Version>>
+}
+
+class Meeting <<Entity>> {
+  id : UUID
+  title, description
+}
+
+User "1" -- "1" Calendar
+Calendar "1" -- "*" TimeSlot
+Meeting "1" -- "1" TimeSlot : books >
+Meeting "*" -- "1" User : organizer >
+Meeting "*" -- "*" User : participants >
+
+@enduml
+
+
+@startuml "Doodle - Brief Layered Architecture"
+
+title **Layered Architecture**
+skinparam defaultFontName "Segoe UI"
+skinparam packageStyle rectangle
+skinparam component { BackgroundColor #FEFEFE\nBorderColor #333 }
+
+package "Filters" #F3E5F5 {
+  [RateLimitFilter] as rl
+  [JwtAuthFilter] as jwt
+}
+
+package "Controllers" #E8F5E9 {
+  [AuthController] as ac
+  [UserController] as uc
+  [TimeSlotController] as tc
+  [MeetingController] as mc
+  [NotificationController] as nc
+}
+
+package "Services" #E3F2FD {
+  [UserService] as us
+  [TimeSlotService] as ts
+  [MeetingService] as ms
+}
+
+package "Repositories" #FFF3E0 {
+  [UserRepo] as ur
+  [CalendarRepo] as cr
+  [TimeSlotRepo] as tr
+  [MeetingRepo] as mr
+}
+
+package "Infrastructure" #F3E5F5 {
+  [MeetingEventPublisher] as ep
+  [NotificationListener] as nl
+  [Redis Cache] as rc
+  [DoodleMetrics] as dm
+}
+
+ac --> ur
+uc --> us
+tc --> ts
+mc --> ms
+nc --> nl
+
+us --> ur
+ts --> tr
+ts --> cr
+ms --> mr
+ms --> tr
+ms --> ur
+ms --> ep
+ms --> rc
+
+@enduml
+
+
+@startuml "Doodle - Brief Meeting Booking Flow"
+
+title **Meeting Booking Flow**
+skinparam defaultFontName "Segoe UI"
+skinparam sequenceArrowThickness 2
+
+actor Client as C
+participant "Controller" as CTRL #E8F5E9
+participant "MeetingService" as SVC #E3F2FD
+database "PostgreSQL" as DB #FFF3E0
+participant "Redis" as R #FFEBEE
+queue "RabbitMQ" as MQ #F3E5F5
+participant "NotificationListener" as NL #F3E5F5
+
+C -> CTRL : POST /api/v1/meetings
+CTRL -> SVC : createMeeting(req)
+SVC -> DB : Find slot, organizer, participants
+SVC -> SVC : slot.markAsBusy()
+SVC -> DB : UPDATE slot (version++)\nINSERT meeting
+SVC -> R : Evict availability cache
+SVC -> MQ : Publish MEETING_CREATED
+SVC --> CTRL : MeetingResponse
+CTRL --> C : 201 Created
+MQ -> NL : Async notification
+
+@enduml
+
+
+@startuml "Doodle - Brief ER Diagram"
+
+title **Database Schema** (Flyway V1–V3)
+skinparam defaultFontName "Segoe UI"
+
+entity "users" {
+  * id : UUID <<PK>>
+  --
+  name, email <<unique>>, password
+}
+
+entity "calendars" {
+  * id : UUID <<PK>>
+  --
+  user_id <<FK, unique>>
+}
+
+entity "time_slots" {
+  * id : UUID <<PK>>
+  --
+  calendar_id <<FK>>
+  start_time, end_time
+  is_busy, version <<@Version>>
+  <<excl_no_overlap GiST>>
+}
+
+entity "meetings" {
+  * id : UUID <<PK>>
+  --
+  title, description
+  time_slot_id <<FK, unique>>
+  organizer_id <<FK>>
+}
+
+entity "meeting_participants" {
+  * meeting_id <<PK, FK>>
+  * user_id <<PK, FK>>
+}
+
+users ||--|| calendars
+calendars ||--o{ time_slots
+time_slots ||--o| meetings
+users ||--o{ meetings
+meetings ||--o{ meeting_participants
+meeting_participants }o--|| users
+
+@enduml
+
